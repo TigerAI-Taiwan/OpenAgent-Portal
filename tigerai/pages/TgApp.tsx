@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { BRAND_LOGO } from "@/lib/brand";
 import { call } from "./api";
 import { BasedOn } from "../ui/BasedOn";
-import { PurgeDialog } from "../ui/Purge";
+import { PurgeDialog, purgeStatusText } from "../ui/Purge";
 import { IdleAdmin } from "../ui/IdleAdmin";
 import { RegisterAdmin, RegisterRequests } from "../ui/Register";
 import { Modal, Select, useConfirm } from "../ui/kit";
@@ -195,6 +195,7 @@ export function Users() {
   };
   const patch = async (id: string, body: object) => { const r = await call("admin/users/" + id, "PATCH", body); if (!r.ok) setError(r.data.error ?? tr("error")); else setError(""); void load(); };
   const { ask, dialog } = useConfirm();
+  const [purgeStatus, setPurgeStatus] = useState("");
   const [purging, setPurging] = useState<string | null>(null);
   const reset = async (u: UserRowT) => { const r = await call<{ initialPassword: string }>(`admin/users/${u.id}/reset`, "POST", {}); if (r.ok) setSecret({ who: u.email, pw: r.data.initialPassword }); void load(); };
   return (<>
@@ -224,7 +225,8 @@ export function Users() {
           </td>
         </tr>))}</tbody>
     </table></div>
-    {purging && <PurgeDialog userId={purging} onClose={() => setPurging(null)} onDone={() => { setPurging(null); void load(); }} />}
+    {purgeStatus && <p role="status">{purgeStatus}</p>}
+    {purging && <PurgeDialog userId={purging} onClose={() => setPurging(null)} onDone={(result) => { setPurgeStatus(purgeStatusText(result)); setPurging(null); void load(); }} />}
     {leaving && <LeaveDialog user={leaving} people={users} onClose={() => setLeaving(null)} onDone={() => { setLeaving(null); void load(); }} />}
     {moving && <UnitChangeDialog user={moving} people={users} units={allGroups.map((g) => ({ id: g.id, name: unitPath(allGroups, g.id) }))} current={moving.groups} onClose={() => setMoving(null)} onDone={() => { setMoving(null); void load(); }} />}
     {dialog}

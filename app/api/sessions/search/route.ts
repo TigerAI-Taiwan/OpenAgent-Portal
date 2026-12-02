@@ -20,8 +20,8 @@ export async function GET(request: Request) {
     // seconds is not searched yet; the stale read schedules the rebuild, so the
     // next search sees it.
     const sessions = query && !request.signal.aborted ? await listAllSessions({ allowStale: true }) : [];
-    // A side chat copies its parent's whole text and never opens as the main chat.
-    const searchable = await tgAdapter.filterSessions(request, sessions.filter((session) => session.relation?.kind !== "side")); // TG-HOOK:H04
+    // Search only visible sessions, including the new messages in visible side chats.
+    const searchable = await tgAdapter.filterSessions(request, sessions); // TG-HOOK:H04
     return NextResponse.json(await searchSessionContents(searchable, query, request.signal), { headers });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500, headers });

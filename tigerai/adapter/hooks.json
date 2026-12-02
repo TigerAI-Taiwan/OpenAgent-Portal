@@ -2,10 +2,16 @@
   "_doc": "Every place an upstream file calls into tigerai/adapter. id = the TG-HOOK marker; anchor = text that must still appear within 10 lines of a marker; expectCount = number of marker lines for that id in that file.",
   "hooks": [
     {
+      "id": "H31",
+      "file": "lib/rpc-manager.ts",
+      "anchor": "export function getRpcSession(",
+      "expectCount": 1
+    },
+    {
       "id": "H01",
       "file": "instrumentation-node.ts",
       "anchor": "registerNodeInstrumentation",
-      "expectCount": 1
+      "expectCount": 2
     },
     {
       "id": "H02",
@@ -41,12 +47,24 @@
       "id": "H05",
       "file": "app/api/agent/running/route.ts",
       "anchor": "getRunningRpcSessionIds",
-      "expectCount": 4
+      "expectCount": 5
+    },
+    {
+      "id": "H32",
+      "file": "lib/session-delete.ts",
+      "anchor": "const deletedPathKeys",
+      "expectCount": 1
+    },
+    {
+      "id": "H34",
+      "file": "lib/session-search.ts",
+      "anchor": "function dropCached",
+      "expectCount": 1
     },
     {
       "id": "H13",
       "file": "app/api/agent/[id]/route.ts",
-      "anchor": "commandType",
+      "anchor": "guardSessionCommand",
       "expectCount": 1
     },
     {
@@ -59,7 +77,7 @@
       "id": "H07",
       "file": "app/api/sessions/[id]/fork/route.ts",
       "anchor": "forkSessionBranch",
-      "expectCount": 1
+      "expectCount": 3
     },
     {
       "id": "H08",
@@ -210,6 +228,30 @@
       "file": "components/MessageView.tsx",
       "anchor": "onCompact()",
       "expectCount": 1
+    },
+    {
+      "id": "H30",
+      "file": "lib/rpc-manager.ts",
+      "anchor": "resolveSessionReferenceForSend",
+      "expectCount": 1
+    },
+    {
+      "id": "H35",
+      "file": "lib/subagent-runtime.ts",
+      "anchor": "persistChildSession(sessionManager)",
+      "expectCount": 1
+    },
+    {
+      "id": "H36",
+      "file": "lib/session-reader.ts",
+      "anchor": "from \"path\"",
+      "expectCount": 1
+    },
+    {
+      "id": "H37",
+      "file": "app/api/models/route.ts",
+      "anchor": "export async function GET(req: Request)",
+      "expectCount": 2
     }
   ],
   "matcher": {
@@ -222,6 +264,84 @@
       "app",
       "lib"
     ],
-    "recorded": 14
-  }
+    "recorded": {
+      "app/api/agent/[id]/events/route.ts": 1,
+      "app/api/agent/[id]/route.ts": 1,
+      "app/api/agent/new/route.ts": 1,
+      "app/api/sessions/[id]/auto-name/route.ts": 1,
+      "lib/rpc-manager.ts": 5
+    }
+  },
+  "reviewedUpstreamRoutes": [
+    "/api/agent/[id]",
+    "/api/agent/[id]/bash-output",
+    "/api/agent/[id]/events",
+    "/api/agent/[id]/lease",
+    "/api/agent/debug",
+    "/api/agent/new",
+    "/api/agent/running",
+    "/api/app-update",
+    "/api/auth/api-key/[provider]",
+    "/api/auth/login/[provider]",
+    "/api/auth/logout/[provider]",
+    "/api/auth/providers",
+    "/api/cwd/browse",
+    "/api/cwd/validate",
+    "/api/default-cwd",
+    "/api/file-index",
+    "/api/files/[...path]",
+    "/api/git/diff",
+    "/api/git/status",
+    "/api/home",
+    "/api/http-proxy",
+    "/api/mcp",
+    "/api/mcp/sign-in",
+    "/api/mcp/sign-in/[flowId]",
+    "/api/mcp/test",
+    "/api/models",
+    "/api/models-config",
+    "/api/models-config/catalog",
+    "/api/models-config/discover",
+    "/api/models-config/test",
+    "/api/models/default",
+    "/api/models/enabled",
+    "/api/models/refresh",
+    "/api/notices",
+    "/api/open-in-explorer",
+    "/api/plugins",
+    "/api/plugins/check",
+    "/api/project-trust",
+    "/api/provider-usage/query",
+    "/api/push/config",
+    "/api/push/subscribe",
+    "/api/queue-modes",
+    "/api/sessions",
+    "/api/sessions/[id]",
+    "/api/sessions/[id]/auto-name",
+    "/api/sessions/[id]/context",
+    "/api/sessions/[id]/entries/[entryId]/thinking",
+    "/api/sessions/[id]/entries/[entryId]/tool-result-image",
+    "/api/sessions/[id]/export",
+    "/api/sessions/[id]/fork",
+    "/api/sessions/[id]/state",
+    "/api/sessions/delete",
+    "/api/sessions/search",
+    "/api/sessions/stats",
+    "/api/sessions/ui-state",
+    "/api/skills",
+    "/api/skills/check",
+    "/api/skills/content",
+    "/api/skills/install",
+    "/api/skills/search",
+    "/api/skills/update",
+    "/api/subagents/[id]",
+    "/api/subagents/profiles",
+    "/api/subagents/settings",
+    "/api/terminal",
+    "/api/terminal/[id]",
+    "/api/terminal/[id]/events",
+    "/api/tools/settings",
+    "/api/web-auth",
+    "/api/worktrees"
+  ]
 }

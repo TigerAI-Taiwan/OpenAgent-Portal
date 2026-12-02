@@ -95,7 +95,7 @@ test("H3: a room assistant has no n8n access until somebody speaks, and gets exa
 test("H3: the room job registers the speaker for its run only", () => {
   const src = read("tigerai/rooms/ai.ts");
   assert.match(src, /setRoomSpeaker\(sessionId, job\.requesterId\)/);
-  assert.match(src, /finally \{ clearRoomSpeaker\(sessionId\); \}/);
+  assert.match(src, /finally \{ clearRoomSpeaker\(sessionId\); s\.active\.delete\(job\.roomId\); \}/);
 });
 
 test("item 3: a webhook has a Chinese display name apart from its lowercase id", () => {

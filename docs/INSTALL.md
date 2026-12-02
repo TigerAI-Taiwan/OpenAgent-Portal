@@ -11,7 +11,7 @@
 能跑 Docker 的機器（含 `docker compose`）。映像：
 
 ```
-ghcr.io/tigerai-taiwan/openagent-portal:1.1.2-ce
+ghcr.io/tigerai-taiwan/openagent-portal:1.2.0-ce
 ```
 
 > 預設埠 **30161**。想從原始碼自己建映像：`docker compose up -d --build`（同一個標籤）。
@@ -56,7 +56,7 @@ repo 內附，節錄如下；服務名稱是 `pi-web`：
 ```yaml
 services:
   pi-web:
-    image: ghcr.io/tigerai-taiwan/openagent-portal:${OAP_IMAGE_TAG:-1.1.2-ce}
+    image: ghcr.io/tigerai-taiwan/openagent-portal:${OAP_IMAGE_TAG:-1.2.0-ce}
     restart: unless-stopped
     environment:
       PORT: "30161"
@@ -81,6 +81,19 @@ services:
 docker compose --profile search --profile convert --profile n8n up -d
 ```
 
+## 選配企業大腦
+
+預設 Compose 已在容器內設定 `TIGERAI_ENABLED: "1"`。若要啟用企業大腦，在 `compose.yaml` 的 `services.pi-web.environment` 下加入：
+
+```yaml
+TIGERAI_BRAIN_ENABLED: "1"
+# 選填。把值換成現任管理員的 CE 帳號 ID，以逗號分隔。
+# TIGERAI_BRAIN_COMPLIANCE_ADMINS: "<帳號 ID>,<帳號 ID>"
+```
+
+執行 `docker compose up -d` 套用容器設定。維持預設關閉時，省略上述設定即可。啟用後可在大腦設定中分別開啟夜間抽取、事實卡與歷史回補。
+
+
 ## 啟動後
 
 1. `docker compose up -d`（要選配服務就加 `--profile …`），瀏覽器開 <http://127.0.0.1:30161>。
@@ -91,7 +104,7 @@ docker compose --profile search --profile convert --profile n8n up -d
 ## 語音轉文字與備份
 
 - 會議摘要用的**語音轉文字是另一個服務**（OpenAI 相容的轉寫端點），Portal 不內附。沒有接上時，會議摘要仍可貼逐字稿。
-- 所有資料放在 Docker volume，備份就是複製資料卷。
+- 停止 `pi-web` 後備份資料卷。預設的 `pi-agent-data` 卷掛在容器的 `/home/node/.pi/agent`。若只備份 TigerAI 資料庫，須一起備份與還原 `tigerai.db` 和同目錄的 `room-revocation.key`（如已產生），保留已清除頻道會話的拒絕紀錄。自訂 `TIGERAI_DATA_DIR` 時備份該目錄，並確認它位於持久化掛載。另行備份自訂工作區掛載。
 
 ## 不啟用 TigerAI 層
 

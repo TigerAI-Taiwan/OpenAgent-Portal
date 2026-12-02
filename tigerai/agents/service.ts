@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-TigerAI-SUL-Draft
+import { GENIE_ROLE_ID } from "../brain/genie-role";
+import { brainRoleAllowed } from "../brain/session";
 import { randomUUID } from "node:crypto";
 import { getDb } from "../db/store";
 import { writeAudit } from "../accounts/audit";
@@ -55,9 +57,12 @@ export function listAllAgents(): AgentRow[] {
 }
 
 /** Roles a person may call: enabled, and either open to everyone (no groups listed) or sharing a group. Others cannot even be @-ed, so their existence stays private. */
-export function agentsFor(user: { id: string; role: Role }): AgentRow[] {
+export function agentsFor(user: { id: string; role: Role }, { room = false } = {}): AgentRow[] {
   const mine = new Set((getDb().prepare("SELECT group_id FROM memberships WHERE user_id=?").all(user.id) as unknown as { group_id: string }[]).map((r) => r.group_id));
-  return listAllAgents().filter((a) => a.enabled && (user.role === "admin" || a.group_ids.length === 0 || a.group_ids.some((g) => mine.has(g))));
+  return listAllAgents().filter((a) => {
+    if (a.id === GENIE_ROLE_ID) return !room && brainRoleAllowed(user.id);
+    return a.enabled && (user.role === "admin" || a.group_ids.length === 0 || a.group_ids.some((g) => mine.has(g)));
+  });
 }
 
 function clean(input: Record<string, unknown>): Omit<AgentRow, "id"> {

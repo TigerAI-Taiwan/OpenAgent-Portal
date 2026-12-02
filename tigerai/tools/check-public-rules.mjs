@@ -54,6 +54,25 @@ const email = /[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[a-z]{2,})/g;
 // The only real-looking emails allowed are example domains.
 const okDomains = new Set(["example.com", "example.org", "example.net", "local", "users.noreply.github.com", "anthropic.com"]);
 
+// Exact tokens from reviewed synthetic fixtures. Remove only the matching
+// token for its matching rule so other text on the same line is still scanned.
+const fixtureEmails = new Map([
+  ["tigerai/tests/brain-authorization-purge.test.mjs", new Set([j("admin", "@", "example.test"), j("legacy-person", "@", "example.test")])],
+  ["tigerai/tests/brain-extension-runtime.test.mjs", new Set([j("reader", "@", "test.invalid")])],
+  ["tigerai/tests/fixtures/brain-mask.mjs", new Set([j("FAKEPASSMARKER", "@", "redaction.invalid")])],
+]);
+
+const packageManifests = new Set(["package.json", "package-lock.json"]);
+// The IPv4 heuristic also catches three-component versions. Match only
+// complete JSON strings containing versions/ranges and npm registry tarball versions.
+const version = String.raw`(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)`;
+const range = String.raw`(?:[~^]|[<>]=?|=)?${version}(?:-[0-9A-Za-z-]+)?`;
+const quotedSemver = new RegExp(String.raw`(?<!\\)"${range}(?:\s+\|\|\s+${range})*"`, "g");
+const registryTarballVersion = new RegExp(
+  String.raw`("resolved"\s*:\s*"https://registry\.npmjs\.org/(?:@[\w.-]+/)?[\w.-]+/-/[\w.-]+-)${version}(\.tgz")`,
+  "g",
+);
+
 /** Findings for one line of one file: [label, ...]. */
 export function scanLine(file, raw) {
   const out = [];
@@ -61,9 +80,15 @@ export function scanLine(file, raw) {
   for (const [re, label, id] of rules) {
     if (id === "private-ip" && UPSTREAM_FIXTURE_PRIVATE_IPS.has(file)) continue;
     if (id === "demo-name" && PUBLIC_STORY_FILES.has(file)) continue;
-    if (re.test(line)) out.push(label);
+    let candidate = label === "internal machine name" && file === "components/MessageView.test.mjs"
+      ? line.split(j('"Matched pi-cwd-', 'spar', 'k answer"')).join("")
+      : line;
+    if (id === "private-ip" && packageManifests.has(file)) {
+      candidate = candidate.replace(quotedSemver, '""').replace(registryTarballVersion, "$1$2");
+    }
+    if (re.test(candidate)) out.push(label);
   }
-  for (const m of line.matchAll(email)) if (!okDomains.has(m[1].toLowerCase()) && !m[1].toLowerCase().endsWith(".example") && !/^[a-z0-9-]+\.(ts|tsx|js|mjs|json|css)$/.test(m[1])) out.push(`email on a real-looking domain (${m[1]})`);
+  for (const m of line.matchAll(email)) if (!fixtureEmails.get(file)?.has(m[0]) && !okDomains.has(m[1].toLowerCase()) && !m[1].toLowerCase().endsWith(".example") && !/^[a-z0-9-]+\.(ts|tsx|js|mjs|json|css)$/.test(m[1])) out.push(`email on a real-looking domain (${m[1]})`);
   return out;
 }
 export function scanText(file, text) {

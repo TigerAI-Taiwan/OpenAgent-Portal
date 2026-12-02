@@ -7,6 +7,16 @@ export function tgEnabled(): boolean {
   return process.env.TIGERAI_ENABLED === "1";
 }
 
+/** The enterprise brain also requires the TigerAI module. */
+export function brainEnabled(): boolean {
+  return tgEnabled() && process.env.TIGERAI_BRAIN_ENABLED === "1";
+}
+
+/** Immutable CE account IDs, separated by commas. Role and status are checked separately. */
+export function isBrainComplianceAdmin(userId: string): boolean {
+  return (process.env.TIGERAI_BRAIN_COMPLIANCE_ADMINS ?? "").split(",").some((id) => id.trim() === userId);
+}
+
 /** Where tigerai.db, the cookie key and the workspace live. */
 export function dataDir(): string {
   const fromEnv = process.env.TIGERAI_DATA_DIR;

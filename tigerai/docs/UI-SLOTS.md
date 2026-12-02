@@ -7,7 +7,7 @@ Goal: later UI changes (move a button, rename, reorder, hide per role, add a 功
 - Upstream carries a small, fixed set of **named slots**: `<TgSlot name="..." ctx={...}>upstream element</TgSlot>` (or `useTg()` for two elements that only some roles keep). One `// TG-HOOK:Hxx` each, listed in `tigerai/adapter/hooks.json`, imported from `@/tigerai/adapter/client`.
 - A slot renders what `tigerai/ui/slots.tsx` registers for it. With `TIGERAI_ENABLED` off (or `me` not loaded / signed out) it renders its upstream children: exact upstream behaviour.
 - **Failure isolation:** every slot is wrapped in an error boundary. If our component throws, the error is logged and the upstream children are rendered. Never a blank screen. Not a security boundary: the server checks everything.
-- `tigerai/ui/layout.ts` (no imports, loaded directly by the test) holds: `SLOTS`, `UPSTREAM_VISIBLE_TO` (upstream elements only some roles keep), `SIDEBAR_BOTTOM`, `NEW_MENU`, `SETTINGS_TABS`, `FUNCTION_SOURCES`, `PRODUCT_VERSION`, and the role helpers. Items are `{ id, icon, labelKey, roles, action }`; text is only i18n keys (`tigerai/pages/i18n.ts`, zh-TW default, English optional per browser).
+- `tigerai/ui/layout.ts` (loaded directly by the test, with the version from package.json) holds: `SLOTS`, `UPSTREAM_VISIBLE_TO` (upstream elements only some roles keep), `SIDEBAR_BOTTOM`, `NEW_MENU`, `SETTINGS_TABS`, `FUNCTION_SOURCES`, `PRODUCT_VERSION`, and the role helpers. Items are `{ id, icon, labelKey, roles, action }`; text is only i18n keys (`tigerai/pages/i18n.ts`, zh-TW default, English optional per browser).
 - Roles: `admin` includes `head` and `member`; `head` (head of any group) includes `member`. Roles only decide what is SHOWN.
 
 ## Slots and hooks (final)
@@ -48,7 +48,7 @@ SIDEBAR_BOTTOM.splice(2, 0, { id: "reports", icon: "list", labelKey: "reports", 
 
 ## Tests
 
-`node --experimental-strip-types --test tigerai/tests/ui-slots.test.mjs` checks that every slot in layout.ts has a `TgSlot` call, every call names a known slot, every marker is in hooks.json, members see only 設定 in `sidebar.bottom` and keep no model picker. `node tigerai/tools/check-hooks.mjs` and `check-public.mjs` also run. `tigerai/tests/shots-ui.mjs` walks the pages as admin / member / head and writes screenshots plus a checklist.
+`node --experimental-strip-types --test tigerai/tests/ui-slots.test.mjs` checks that every slot in layout.ts has a `TgSlot` call, every call names a known slot, every marker is in hooks.json, members see only 設定 in `sidebar.bottom` and keep no model picker. `node tigerai/adapter/check-hooks.mjs` and `check-public.mjs` also run. `tigerai/tests/shots-ui.mjs` walks the pages as admin / member / head and writes screenshots plus a checklist.
 
 ## Resolved since the first cut
 

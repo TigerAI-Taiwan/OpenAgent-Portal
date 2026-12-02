@@ -48,3 +48,23 @@ test("the 「>_」 button is hidden in every UI language, and the upstream title
   }
   assert.match(css, /display:none !important/);
 });
+
+test("session references can persist only within the same active owner's private conversations", async () => {
+  const { canQuoteSession } = await import("../adapter/index.ts");
+  const { registerOwner } = await import("../rooms/ownership.ts");
+  registerOwner("quote-destination", member.id, null);
+  registerOwner("quote-private", member.id, null, "fork");
+  registerOwner("quote-other", admin.id, null);
+  registerOwner("quote-room", member.id, null, "room-ai", "shared-room");
+  assert.equal(canQuoteSession("quote-destination", "quote-private"), true);
+  for (const source of ["quote-other", "quote-room", "unowned"]) {
+    assert.equal(canQuoteSession("quote-destination", source), false, source);
+  }
+  assert.equal(canQuoteSession("quote-room", "quote-private"), false);
+  assert.equal(canQuoteSession("unowned", "quote-private"), false);
+  const disabled = mk("disabled@example.com", "member");
+  registerOwner("quote-disabled-a", disabled.id, null);
+  registerOwner("quote-disabled-b", disabled.id, null);
+  acc.updateUser(admin.id, disabled.id, { status: "disabled" });
+  assert.equal(canQuoteSession("quote-disabled-a", "quote-disabled-b"), false);
+});

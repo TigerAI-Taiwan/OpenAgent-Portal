@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-TigerAI-SUL-Draft
 // THE single place that decides what appears where in the TigerAI UI. To move, rename (change the i18n text),
 // reorder, hide per role or add an item, edit this file. Upstream files only carry the named slots in SLOTS.
-// Self-contained on purpose (no imports): the slot test loads it directly.
 // `roles` only decides what is SHOWN. Every action is checked again by the server.
+
+import packageJson from "../../package.json" with { type: "json" };
 
 export type RoleTag = "admin" | "head" | "member";
 export type Action =
@@ -43,7 +44,7 @@ export const UPSTREAM_VISIBLE_TO: Record<string, RoleTag[]> = {
 };
 
 /** Shown only to administrators (設定 › 帳號 › 關於). No member sees a version number anywhere. */
-export const PRODUCT_VERSION = "1.1.0-ce";
+export const PRODUCT_VERSION = packageJson.version;
 
 /** What the product-name popup lists. Only e-mail for now; the other contact details are still to be given by the owner. `value` is shown verbatim, `href` makes it a link. */
 export const CONTACT: { id: string; labelKey: string; value: string; href?: string }[] = [
@@ -57,6 +58,12 @@ export const SIDEBAR_BOTTOM: Item[] = [
   { id: "skills",      icon: "layers", labelKey: "skills",         roles: ["admin", "head", "member"], action: { kind: "panel", id: "skills" } },
   { id: "settings",    icon: "gear",   labelKey: "settings",       roles: ["admin", "head", "member"], action: { kind: "settings", tab: "account" } },
 ];
+
+/** The server advertises the brain only to accounts that can open it. */
+export function brainSidebarLabel(me: { canUseBrain?: boolean } | null, english: boolean): string | undefined {
+  if (me?.canUseBrain !== true) return undefined;
+  return english ? "Enterprise Brain" : "企業大腦";
+}
 
 /** Row icons: a conversation and a room each get their own (the old Portal's speech bubbles). Used by RoomListExtra and by the conversation-row CSS in tigerai/ui/kit.tsx. */
 export const ROW_ICONS = {

@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-TigerAI-SUL-Draft
+import { finishSecurePurge, securePurge, type PurgeStatus } from "../db/secure-purge";
+import { eraseRoomEntries } from "../knowledge/entries/purge";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { getDb, inTransaction } from "../db/store";
 import { workspaceRoot } from "../config";
 import { writeAudit } from "../accounts/audit";
 import { ServiceError, type Role } from "../accounts/service";
-import { isRoomMember } from "./ownership";
+import { roomSessionIds, fenceRoomSessions } from "./session-manifest";
+import { closeProtectedStreams, invalidateSearch } from "../adapter/session-boundary";
+import { getOwner, isRoomMember, roomPurgeStarted, sessionDenialDigest } from "./ownership";
 
 type Actor = { id: string; role: Role };
 
@@ -61,7 +65,7 @@ function auditHeadView(actor: Actor, roomId: string): void {
  */
 export function requireRoom(actor: Actor, roomId: string, opts: { allowDeleted?: boolean } = {}): RoomRow {
   const room = getRoom(roomId);
-  if (!room || (room.deleted_at && !(opts.allowDeleted && actor.role === "admin"))) throw new ServiceError("not_found", "No such room", 404);
+  if (!room || roomPurgeStarted(roomId) || (room.deleted_at && !(opts.allowDeleted && actor.role === "admin"))) throw new ServiceError("not_found", "No such room", 404);
   if (actor.role === "admin" || isRoomMember(roomId, actor.id)) return room;
   if (isHeadOfRoom(actor.id, roomId)) { auditHeadView(actor, roomId); return room; }
   throw new ServiceError("not_found", "No such room", 404);
@@ -150,14 +154,20 @@ export function deleteRoom(actor: Actor, roomId: string): void {
 export function restoreRoom(actor: Actor, roomId: string): void {
   if (actor.role !== "admin") throw new ServiceError("forbidden", "Administrator only", 403);
   const room = getRoom(roomId);
-  if (!room || !room.deleted_at) throw new ServiceError("not_found", "No such deleted room", 404);
+  if (!room || !room.deleted_at || roomPurgeStarted(roomId)) throw new ServiceError("not_found", "No such deleted room", 404);
   getDb().prepare("UPDATE rooms SET deleted_at=NULL, deleted_by=NULL WHERE id=?").run(roomId);
   writeAudit("room.restore", actor.id, { roomId, name: room.name });
 }
 
 export function listDeletedRooms(actor: Actor) {
   if (actor.role !== "admin") throw new ServiceError("forbidden", "Administrator only", 403);
-  return getDb().prepare("SELECT r.id, r.name, r.deleted_at AS deletedAt, COALESCE(u.name,'?') AS deletedByName, (SELECT COUNT(*) FROM room_messages m WHERE m.room_id=r.id) AS messages FROM rooms r LEFT JOIN users u ON u.id=r.deleted_by WHERE r.deleted_at IS NOT NULL ORDER BY r.deleted_at DESC").all() as unknown as { id: string; name: string; deletedAt: number; deletedByName: string; messages: number }[];
+  return getDb().prepare(`SELECT r.id, r.name, r.deleted_at AS deletedAt, COALESCE(u.name,'?') AS deletedByName,
+    (SELECT COUNT(*) FROM room_messages m WHERE m.room_id=r.id) AS messages,
+    CASE WHEN p.room_id IS NULL THEN 0 ELSE 1 END AS purging
+    FROM rooms r LEFT JOIN users u ON u.id=r.deleted_by LEFT JOIN room_purges p ON p.room_id=r.id WHERE r.deleted_at IS NOT NULL
+    UNION ALL SELECT p.room_id, p.name, p.started_at, '?', 0, 1 FROM room_purges p
+    WHERE NOT EXISTS (SELECT 1 FROM rooms r WHERE r.id=p.room_id) AND (p.media_done=0 OR p.sessions_done=0)
+    ORDER BY deletedAt DESC`).all() as unknown as { id: string; name: string; deletedAt: number; deletedByName: string; messages: number; purging: number }[];
 }
 
 /**
@@ -166,26 +176,122 @@ export function listDeletedRooms(actor: Actor) {
  * append-only by trigger, so the purge drops that trigger inside its own transaction and puts it back before committing.
  * The audit row is kept (it is append-only too) and records who removed what and how much.
  */
-export function purgeRoom(actor: Actor, roomId: string, input: { confirm?: unknown; typedName?: unknown }): void {
-  if (actor.role !== "admin") throw new ServiceError("forbidden", "Administrator only", 403);
-  const room = getRoom(roomId);
-  if (!room || !room.deleted_at) throw new ServiceError("not_archived", "Only an archived channel can be removed permanently", 409);
-  if (input.confirm !== true) throw new ServiceError("confirm_required", "Confirm first", 409);
-  if (String(input.typedName ?? "") !== room.name) throw new ServiceError("confirm_name", "Type the channel name exactly to confirm", 409);
+export type RoomPurgeStatus = {
+  logicalPurge: PurgeStatus["logicalPurge"] | "incomplete";
+  mediaPurge: PurgeStatus["mediaPurge"];
+  sessionPurge: "complete" | "incomplete";
+};
+
+type RoomPurgeRow = { name: string; logical_done: number; media_done: number; sessions_done: number };
+
+function forgetRoomPurgeIdentifiers(roomId: string): void {
   const db = getDb();
-  const messages = (db.prepare("SELECT COUNT(*) AS n FROM room_messages WHERE room_id=?").get(roomId) as { n: number }).n;
-  inTransaction(() => {
-    db.exec("DROP TRIGGER IF EXISTS rm_no_delete");
-    try {
-      db.prepare("DELETE FROM room_messages WHERE room_id=?").run(roomId);
-    } finally {
-      db.exec("CREATE TRIGGER IF NOT EXISTS rm_no_delete BEFORE DELETE ON room_messages BEGIN SELECT RAISE(ABORT, 'room messages are append-only'); END");
-    }
-    for (const t of ["room_members", "room_reads", "room_assistants", "wizard_settings"]) db.prepare(`DELETE FROM ${t} WHERE room_id=?`).run(roomId);
-    db.prepare("DELETE FROM rooms WHERE id=?").run(roomId);
+  const deny = db.prepare("INSERT OR IGNORE INTO room_revoked_sessions VALUES (?)");
+  const forgetParents = db.prepare("DELETE FROM session_parent WHERE session_id=? OR parent_id=?");
+  for (const id of roomSessionIds(roomId)) {
+    deny.run(sessionDenialDigest(id));
+    forgetParents.run(id, id);
+  }
+  for (const table of ["room_purge_manifest", "room_purged_sessions", "room_session_roots"]) {
+    db.prepare(`DELETE FROM ${table} WHERE room_id=?`).run(roomId);
+  }
+  // Keep audit events and actors, but remove the purged channel's identifiers.
+  const trigger = db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='audit_no_update'").get() as { sql: string } | undefined;
+  if (trigger) db.exec("DROP TRIGGER audit_no_update");
+  db.prepare(`UPDATE audit SET extra=json_remove(extra,'$.roomId','$.name','$.sessionId')
+    WHERE json_valid(extra) AND json_extract(extra,'$.roomId')=?`).run(roomId);
+  if (trigger) db.exec(trigger.sql);
+  db.prepare("UPDATE room_purges SET name='',started_at=0,media_done=0 WHERE room_id=?").run(roomId);
+}
+
+export async function migrateCompletedRoomPurges(): Promise<void> {
+  const db = getDb();
+  const rows = db.prepare(`SELECT room_id FROM room_purges
+    WHERE logical_done=1 AND sessions_done=1 AND (name<>'' OR media_done=0)`).all() as { room_id: string }[];
+  if (!rows.length) return;
+  securePurge(() => inTransaction(() => {
+    for (const { room_id } of rows) forgetRoomPurgeIdentifiers(room_id);
+  }));
+  if ((await finishSecurePurge()).mediaPurge === "complete") {
+    const mark = db.prepare("UPDATE room_purges SET media_done=1 WHERE room_id=?");
+    inTransaction(() => { for (const { room_id } of rows) mark.run(room_id); });
+  }
+}
+
+export async function purgeRoom(actor: Actor, roomId: string, input: { confirm?: unknown; typedName?: unknown }): Promise<RoomPurgeStatus> {
+  if (actor.role !== "admin") throw new ServiceError("forbidden", "Administrator only", 403);
+  const db = getDb();
+  const status = db.prepare("SELECT name,logical_done,media_done,sessions_done FROM room_purges WHERE room_id=?");
+  const existing = status.get(roomId) as RoomPurgeRow | undefined;
+  const room = getRoom(roomId);
+  if (!existing && !room?.deleted_at) throw new ServiceError("not_archived", "Only an archived channel can be removed permanently", 409);
+  if (input.confirm !== true) throw new ServiceError("confirm_required", "Confirm first", 409);
+  if (existing?.logical_done && existing.media_done && existing.sessions_done) {
+    return { logicalPurge: "complete", mediaPurge: "complete", sessionPurge: "complete" };
+  }
+  const name = existing?.name ?? room!.name;
+  if (name && input.typedName !== name) throw new ServiceError("confirm_name", "Type the channel name exactly to confirm", 409);
+  if (!/^[\w-]+$/.test(roomId)) throw new ServiceError("not_found", "Channel not found", 404);
+  const fenced = inTransaction(() => {
+    db.prepare("INSERT OR IGNORE INTO room_purges (room_id,name,started_at) VALUES (?,?,?)").run(roomId, name, Date.now());
+    return fenceRoomSessions(roomId, !!existing);
   });
-  if (/^r[0-9a-f]{12}$/.test(roomId)) { try { rmSync(roomDir(roomId), { recursive: true, force: true }); } catch { /* best effort */ } }
-  writeAudit("room.purge", actor.id, { roomId, name: room.name, messages, manual: true });
+  invalidateSearch();
+  closeProtectedStreams(fenced);
+
+  const { cancelRoomJobs, withRoomSessionStart } = await import("./ai");
+  cancelRoomJobs(roomId);
+  return withRoomSessionStart(roomId, async () => {
+    let progress = status.get(roomId) as RoomPurgeRow;
+    if (!progress.sessions_done) {
+      try {
+        const { purgeRoomSessions } = await import("./session-purge");
+        await purgeRoomSessions(roomId);
+        db.prepare("UPDATE room_purges SET sessions_done=1 WHERE room_id=?").run(roomId);
+      } catch (error) {
+        console.error("[tigerai] room session purge failed:", roomId, error);
+      }
+    }
+    if (!progress.logical_done) {
+      try {
+        securePurge(() => inTransaction(() => {
+          const messages = (db.prepare("SELECT COUNT(*) AS n FROM room_messages WHERE room_id=?").get(roomId) as { n: number }).n;
+          // Keep binding evidence across retries even if the file catalogue could not be read.
+          db.prepare(`INSERT OR IGNORE INTO room_purged_sessions (session_id,room_id)
+            SELECT session_id, room_id FROM session_owner WHERE room_id=?
+            UNION SELECT bound_session_id, id FROM rooms WHERE id=? AND bound_session_id IS NOT NULL
+            UNION SELECT session_id, room_id FROM room_assistants WHERE room_id=?
+            UNION SELECT session_id, room_id FROM room_scope WHERE room_id=?`).run(roomId, roomId, roomId, roomId);
+          eraseRoomEntries(db, roomId);
+          db.exec("DROP TRIGGER IF EXISTS rm_no_delete");
+          db.prepare("DELETE FROM room_messages WHERE room_id=?").run(roomId);
+          db.exec("CREATE TRIGGER rm_no_delete BEFORE DELETE ON room_messages BEGIN SELECT RAISE(ABORT, 'room messages are append-only'); END");
+          for (const t of ["room_members", "room_reads", "room_assistants", "wizard_settings", "room_scope", "session_owner"]) {
+            db.prepare(`DELETE FROM ${t} WHERE room_id=?`).run(roomId);
+          }
+          db.prepare("DELETE FROM rooms WHERE id=?").run(roomId);
+          db.prepare("UPDATE room_purges SET logical_done=1 WHERE room_id=?").run(roomId);
+          writeAudit("room.purge", actor.id, { messages, manual: true });
+        }));
+      } catch (error) {
+        console.error("[tigerai] room SQLite purge failed:", roomId, error);
+      }
+    }
+    progress = status.get(roomId) as RoomPurgeRow;
+    if (progress.logical_done && progress.sessions_done && progress.name) {
+      securePurge(() => inTransaction(() => forgetRoomPurgeIdentifiers(roomId)));
+      progress = status.get(roomId) as RoomPurgeRow;
+    }
+    if (progress.logical_done && !progress.media_done && (await finishSecurePurge()).mediaPurge === "complete") {
+      db.prepare("UPDATE room_purges SET media_done=1 WHERE room_id=?").run(roomId);
+      progress = status.get(roomId) as RoomPurgeRow;
+    }
+    return {
+      logicalPurge: progress.logical_done ? "complete" : "incomplete",
+      mediaPurge: progress.media_done ? "complete" : "incomplete",
+      sessionPurge: progress.sessions_done ? "complete" : "incomplete",
+    };
+  });
 }
 
 /** An admin or a head joins a room they are not in (speaking notifies real people, so it is an explicit step). */
@@ -339,6 +445,12 @@ export function markReadLatest(actor: Actor, roomId: string): number {
 
 export function bindSession(actor: Actor, roomId: string, sessionId: string): void {
   const room = requireRoom(actor, roomId);
+  requireOpen(room);
+  const owner = getOwner(sessionId);
+  if (!owner || owner.user_id !== actor.id || owner.room_id !== roomId) {
+    throw new ServiceError("forbidden", "This conversation cannot be bound to the channel", 403);
+  }
+  if (owner.kind !== "room-bind" || !isRoomMember(roomId, actor.id)) requireManager(actor, room);
   if (room.bound_session_id) throw new ServiceError("bound", "This room already has an AI conversation", 409);
   getDb().prepare("UPDATE rooms SET bound_session_id=? WHERE id=? AND bound_session_id IS NULL").run(sessionId, roomId);
   writeAudit("room.bind_session", actor.id, { roomId, sessionId });

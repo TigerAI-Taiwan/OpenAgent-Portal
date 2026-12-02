@@ -3,7 +3,7 @@
 /* eslint-disable @next/next/no-location-assign-relative-destination -- full page loads on purpose: a started conversation is opened by its deep link */
 // The visible parts behind the slots. What each slot shows and for whom comes from ./layout.
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { currentLang, tr, type Key } from "../pages/i18n";
 import { AddonSection, useAddonFunctionItems } from "./addons";
 import { CONTACT, FUNCTION_SOURCES, NEW_MENU, ROW_ICONS, SIDEBAR_BOTTOM, visibleItems, type Item } from "./layout";
@@ -203,7 +203,7 @@ export function RoomListExtra({ anchor }: { anchor: string | null }) {
 
 // ---------------------------------------------------------------- sidebar: footer icon row
 
-export function SidebarBottom({ openUpstream }: { openUpstream: (section: string) => void }) {
+export function SidebarBottom({ openUpstream, children }: { openUpstream: (section: string) => void; children?: ReactNode }) {
   const { me } = useMe();
   const items = visibleItems(SIDEBAR_BOTTOM, me);
   const run = (item: Item) => {
@@ -222,6 +222,7 @@ export function SidebarBottom({ openUpstream }: { openUpstream: (section: string
             <Icon name={item.icon} size={15} /><span style={{ whiteSpace: "nowrap" }}>{tr(item.labelKey as Key)}</span>
           </button>);
       })}
+      {children}
     </div>
   );
 }

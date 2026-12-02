@@ -4,6 +4,10 @@ import { registeredStoreDriver, type SqlDb } from "./driver";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { dataDir } from "../config";
+import { BRAIN_AUTHORIZATION_SCHEMA, BRAIN_AUTHORIZATION_GUARDS, BRAIN_AUTHORIZATION_MIGRATION } from "../brain/authorization-schema";
+import { NIGHTLY_SCHEMA, NIGHTLY_SQLITE_GUARDS } from "../knowledge/nightly/schema";
+import { SUGGESTIONS_SCHEMA } from "../brain/suggestions/schema";
+import { BRAIN_SCHEMA } from "../knowledge/entries/schema";
 
 /**
  * One SQLite file. Everything above this file asks for `getDb()` and nothing
@@ -55,6 +59,32 @@ CREATE TABLE IF NOT EXISTS rooms (
   bound_session_id TEXT, created_at INTEGER NOT NULL,
   closed_at INTEGER, closed_by TEXT, deleted_at INTEGER, deleted_by TEXT
 );
+CREATE INDEX IF NOT EXISTS rooms_bound_session ON rooms (bound_session_id);
+CREATE INDEX IF NOT EXISTS session_owner_room ON session_owner (room_id);
+CREATE TABLE IF NOT EXISTS account_sidebar_state (
+  user_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS room_purges (
+  room_id TEXT PRIMARY KEY, name TEXT NOT NULL, started_at INTEGER NOT NULL,
+  logical_done INTEGER NOT NULL DEFAULT 0, media_done INTEGER NOT NULL DEFAULT 0,
+  sessions_done INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS room_purged_sessions (
+  session_id TEXT PRIMARY KEY, room_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session_parent (
+  session_id TEXT NOT NULL, parent_id TEXT NOT NULL, PRIMARY KEY (session_id, parent_id)
+);
+CREATE INDEX IF NOT EXISTS session_parent_parent ON session_parent(parent_id);
+CREATE TABLE IF NOT EXISTS room_session_roots (
+  session_id TEXT PRIMARY KEY, room_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS room_purge_manifest (
+  room_id TEXT PRIMARY KEY, manifest TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS room_revoked_sessions (
+  digest TEXT PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS room_members (
   room_id TEXT NOT NULL, user_id TEXT NOT NULL, added_by TEXT NOT NULL, added_at INTEGER NOT NULL,
   PRIMARY KEY (room_id, user_id)
@@ -99,10 +129,15 @@ CREATE TABLE IF NOT EXISTS agent_menu (
   PRIMARY KEY (user_id, agent_id)
 );
 CREATE TABLE IF NOT EXISTS agent_menu_seeded (user_id TEXT PRIMARY KEY, seeded_at INTEGER NOT NULL);
+-- 1.1.3-ce: the audience scope a shared room/role conversation was run under (rooms/audience.ts); narrower later = start a new conversation.
+CREATE TABLE IF NOT EXISTS room_scope (
+  session_id TEXT PRIMARY KEY, room_id TEXT NOT NULL, scope TEXT NOT NULL, updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS room_assistants (
   room_id TEXT NOT NULL, agent_id TEXT NOT NULL, session_id TEXT NOT NULL,
   PRIMARY KEY (room_id, agent_id)
 );
+CREATE INDEX IF NOT EXISTS room_assistants_session ON room_assistants (session_id);
 CREATE TABLE IF NOT EXISTS prompts (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL COLLATE NOCASE,
@@ -249,12 +284,21 @@ function openSqlite(path: string): SqlDb {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA busy_timeout = 5000");
   db.exec("PRAGMA journal_mode = WAL");
+  db.exec("PRAGMA foreign_keys = ON");
   // Early development schema of the prompt library carried group_ids on the row; the ticks table replaces it.
   try {
     const cols = db.prepare("PRAGMA table_info(prompts)").all() as unknown as { name: string }[];
     if (cols.some((c) => c.name === "group_ids")) db.exec("DROP TABLE prompts");
   } catch { /* no table yet */ }
   db.exec(SCHEMA);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(BRAIN_SCHEMA + NIGHTLY_SCHEMA + SUGGESTIONS_SCHEMA);
+    db.exec("COMMIT");
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch { /* already rolled back */ }
+    throw error;
+  }
   // Webhooks get a display name (Chinese allowed) apart from the lowercase id used in tool calls (0.1.x gen1-v7).
   try { db.exec("ALTER TABLE group_join_codes ADD COLUMN phrase TEXT NOT NULL DEFAULT ''"); } catch { /* already there */ }
   try { db.exec("ALTER TABLE n8n_webhooks ADD COLUMN display_name TEXT NOT NULL DEFAULT ''"); } catch { /* already there */ }
@@ -286,6 +330,31 @@ function openSqlite(path: string): SqlDb {
   // 1.1.0-ce: 工作週報 / 訊息分析 hand a 「確認」 交辦單 to the person who confirms; the run remembers it so the two stay in step.
   try { db.exec("ALTER TABLE wizard_runs ADD COLUMN confirm_assignment_id TEXT"); } catch { /* already there */ }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS users_employee_id ON users (employee_id COLLATE NOCASE) WHERE employee_id IS NOT NULL");
+  const nightColumns = db.prepare("PRAGMA table_info(brain_night_state)").all() as { name: string }[];
+  for (const [name, definition] of [["status_owner", "TEXT"], ["owner_used", "INTEGER NOT NULL DEFAULT 0"]]) {
+    if (!nightColumns.some((column) => column.name === name)) {
+      try { db.exec(`ALTER TABLE brain_night_state ADD COLUMN ${name} ${definition}`); }
+      catch (error) {
+        const exists = db.prepare("SELECT 1 FROM pragma_table_info('brain_night_state') WHERE name=?").get(name);
+        if (!exists) throw error;
+      }
+    }
+  }
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(NIGHTLY_SQLITE_GUARDS + BRAIN_AUTHORIZATION_SCHEMA);
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='brain_authorization'").get()) {
+      const { secure_delete } = db.prepare("PRAGMA secure_delete").get() as { secure_delete: number };
+      db.exec("PRAGMA secure_delete=ON");
+      try { db.exec(BRAIN_AUTHORIZATION_MIGRATION); }
+      finally { db.exec(`PRAGMA secure_delete=${secure_delete}`); }
+    }
+    db.exec(BRAIN_AUTHORIZATION_GUARDS);
+    db.exec("COMMIT");
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch { /* already rolled back */ }
+    throw error;
+  }
   try { chmodSync(path, 0o600); } catch { /* best effort */ }
   return db as unknown as SqlDb;
 }
@@ -303,7 +372,7 @@ export function getDb(): SqlDb {
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const driver = registeredStoreDriver();
   if (driver) {
-    const db = driver.open({ dataDir: dir, schema: SCHEMA });
+    const db = driver.open({ dataDir: dir, schema: SCHEMA + BRAIN_SCHEMA + NIGHTLY_SCHEMA + SUGGESTIONS_SCHEMA + BRAIN_AUTHORIZATION_SCHEMA });
     g[KEY] = { path, db };
     return db;
   }
@@ -336,10 +405,19 @@ export function inTransaction<T>(fn: () => T): T {
 
 /** Like inTransaction, but `fn` also says whether to keep the work: `commit: false` rolls it back and still returns the value (a preview). */
 export function transaction<T>(fn: () => { value: T; commit: boolean }): T {
+  return runTransaction(fn, "BEGIN IMMEDIATE");
+}
+
+/** Keep multi-query authorization and projection on one WAL snapshot. */
+export function readSnapshot<T>(fn: () => T): T {
+  return runTransaction(() => ({ value: fn(), commit: true }), "BEGIN");
+}
+
+function runTransaction<T>(fn: () => { value: T; commit: boolean }, begin: "BEGIN" | "BEGIN IMMEDIATE"): T {
   const db = getDb();
   const d = depthHolder();
   const name = `tg_sp${d.n}`;
-  db.exec(d.n === 0 ? "BEGIN IMMEDIATE" : `SAVEPOINT ${name}`);
+  db.exec(d.n === 0 ? begin : `SAVEPOINT ${name}`);
   d.n += 1;
   let out: { value: T; commit: boolean };
   try {

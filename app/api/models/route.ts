@@ -112,6 +112,8 @@ const EMPTY_MODELS: ModelsData = {
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
+  const tgCwdRefusal = req.headers.has("x-tg-model-default-cwd") ? await (await import("@/tigerai/adapter/model-cwd")).applyDefaultModelCwd(req, url) : undefined; // TG-HOOK:H37
+  if (tgCwdRefusal) return tgCwdRefusal; // TG-HOOK:H37
   const requestedCwd = resolve(url.searchParams.get("cwd") || process.cwd());
   const scopeAll = url.searchParams.get("scope") === "all";
   // A subagent run isolated in a worktree has that worktree removed when the run

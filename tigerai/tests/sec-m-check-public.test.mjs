@@ -39,6 +39,41 @@ test("the upstream fixtures' private IPs are waived by file, anything else is no
   assert.ok(scanLine("lib/network-addresses.test.mjs", fakes.openai).length > 0, "the waiver covers the IP rule only");
 });
 
+test("manifest versions are exempt only from the private IPv4 rule", () => {
+  const exact = j("10", ".1.0");
+  const range = j("10", ".0.1");
+  const ip = j("10", ".1.0.24");
+  const finding = ["private IPv4 address"];
+  for (const file of ["package.json", "package-lock.json"]) {
+    assert.deepEqual(scanLine(file, `"version": "${exact}",`), []);
+    assert.deepEqual(scanLine(file, `"dependencies": {"one": "^${range}", "two": "~${range}"}`), []);
+    assert.deepEqual(scanLine(file, `"engines": {"node": ">=${exact}"}`), []);
+    assert.deepEqual(scanLine(file, `"peer": "^9.0.0 || ^${exact}-0"`), []);
+    assert.deepEqual(scanLine(file, `"resolved": "https://registry.npmjs.org/example/-/example-${exact}.tgz"`), []);
+    assert.deepEqual(scanLine(file, `"resolved": "http://${ip}/example-${exact}.tgz"`), finding);
+    assert.deepEqual(scanLine(file, `"version": "${ip}"`), finding);
+    assert.deepEqual(scanLine(file, `"version": "${exact}", "host": "${ip}"`), finding);
+    assert.deepEqual(scanLine(file, `"url": "http://${ip}:8080"`), finding);
+    assert.deepEqual(scanLine(file, `"version": "${exact}", "token": "${fakes.openai}"`), ["sk- API key"]);
+  }
+  assert.deepEqual(scanLine("config.json", `"version": "${exact}"`), finding);
+});
+
+test("release fixture waivers cover only reviewed tokens in their original files", () => {
+  const file = "tigerai/tests/brain-authorization-purge.test.mjs";
+  const fixture = j("admin", "@", "example.test");
+  const other = j("other", "@", "example.test");
+  assert.deepEqual(scanLine(file, fixture), []);
+  assert.equal(scanLine(file, `${fixture} ${other}`).length, 1);
+  assert.equal(scanLine("tigerai/tests/new.test.mjs", fixture).length, 1);
+
+  const message = j('"Matched pi-cwd-', 'spar', 'k answer"');
+  const internal = j("Sr", "v09");
+  assert.deepEqual(scanLine("components/MessageView.test.mjs", message), []);
+  assert.equal(scanLine("components/MessageView.test.mjs", `${message} ${internal}`).length, 1);
+  assert.equal(scanLine("components/Other.test.mjs", message).length, 1);
+});
+
 // End to end in a throwaway repository: staged scan, working tree scan, and history scan.
 const tool = join(import.meta.dirname, "..", "tools", "check-public.mjs");
 function repo() {

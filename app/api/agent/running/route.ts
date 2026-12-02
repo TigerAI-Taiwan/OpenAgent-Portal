@@ -22,11 +22,11 @@ export async function GET(req: Request) {
   return NextResponse.json(
     {
       sessionListVersion: getSessionListVersion(),
-      runningSessionIds: await tgAdapter.filterIds(req, getRunningRpcSessionIds()), // TG-HOOK:H05
+      runningSessionIds: await tgAdapter.filterIds(req, getRunningRpcSessionIds(), true), // TG-HOOK:H05
       awaitingInputSessionIds: await tgAdapter.filterIds(req, getAwaitingInputRpcSessionIds()), // TG-HOOK:H05
       completionNotificationSuppressedSessionIds: await tgAdapter.filterIds(req, getCompletionNotificationSuppressedRpcSessionIds()), // TG-HOOK:H05
       subagentsActiveSessionIds: await tgAdapter.filterIds(req, getSessionIdsWithUnsettledSubagentRuns()), // TG-HOOK:H05
-      sessionUiStateRevision: getSessionUiStateRevision(),
+      sessionUiStateRevision: await tgAdapter.sidebarRevision(req, getSessionUiStateRevision), // TG-HOOK:H05
       serverNow: Date.now(),
     },
     { headers: { "Cache-Control": "no-store" } },

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-TigerAI-SUL-Draft
+import { canReadBrainSession, isBrainSessionId } from "../brain/session";
 import { activeAddons } from "../addons/registry";
 import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE, verifySessionCookie } from "../accounts/session";
 import { userById, type UserRow } from "../accounts/service";
-import { canAccessSession, getOwner } from "../rooms/ownership";
+import { canAccessSession, getOwner, roomSessionReadable, roomSessionWriteAllowed } from "../rooms/ownership";
 import { PERSONAL_ID_PATTERN, listPersonal, personalRequired, rememberPickFromRequest, usablePersonal, userOwnsProvider } from "../provider/personal";
+import { MODEL_DEFAULT_CWD_HEADER, allowPersonalModelCwd } from "./model-cwd";
 import { ensurePersonalDir, personalDir } from "../workspace";
 import { PROVIDER_ID, v1Locked } from "../provider/v1";
 import { MEMBER_COMMANDS, MEMBER_NEW_COMMANDS, memberCommandDenied } from "./member-commands";
@@ -29,6 +31,8 @@ import { clearSessionCookieHeader } from "../accounts/session";
  */
 
 export const UID_HEADER = "x-tg-uid";
+export const EXPIRY_HEADER = "x-tg-token-expiry";
+export const VERSION_HEADER = "x-tg-token-version";
 
 const PUBLIC = new Set(["/tg/login", "/api/tg/login"]);
 // 學生自行註冊: public only while the administrator's switch is on (default off); the status route stays open so the login page can ask.
@@ -37,10 +41,34 @@ const PWC_ALLOWED = new Set(["/tg/account", "/api/tg/me", "/api/tg/logout", "/ap
 
 const MEMBER_GET_EXACT = new Set([
   "/api/sessions", "/api/sessions/search", "/api/agent/running", "/api/models", "/api/models/default",
-  "/api/cache-miss-notices", "/api/push/config", "/api/cwd/browse",
+  "/api/push/config", "/api/cwd/browse",
 ]);
 const SESSION_ROOT_NON_ID = new Set(["search", "stats", "ui-state", "delete"]);
 const AGENT_ROOT_NON_ID = new Set(["new", "running", "debug"]);
+const MEMBER_SESSION_ROUTES = new Set([
+  "GET /api/agent/[id]",
+  "POST /api/agent/[id]",
+  "GET /api/agent/[id]/bash-output",
+  "GET /api/agent/[id]/events",
+  "POST /api/agent/[id]/lease",
+  "GET /api/sessions/[id]",
+  "PATCH /api/sessions/[id]",
+  "DELETE /api/sessions/[id]",
+  "POST /api/sessions/[id]/auto-name",
+  "GET /api/sessions/[id]/context",
+  "GET /api/sessions/[id]/entries/[entryId]/thinking",
+  "GET /api/sessions/[id]/entries/[entryId]/tool-result-image",
+  "GET /api/sessions/[id]/export",
+  "POST /api/sessions/[id]/fork",
+  "GET /api/sessions/[id]/state",
+]);
+
+function memberSessionRouteAllowed(method: string, path: string): boolean {
+  const route = path
+    .replace(/^\/api\/(agent|sessions)\/[^/]+/, "/api/$1/[id]")
+    .replace(/\/entries\/[^/]+\//, "/entries/[entryId]/");
+  return MEMBER_SESSION_ROUTES.has(`${method === "HEAD" ? "GET" : method} ${route}`);
+}
 
 function json(status: number, error: string): NextResponse {
   return NextResponse.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
@@ -53,7 +81,7 @@ function redirectToLogin(req: NextRequest): NextResponse {
   return NextResponse.redirect(url);
 }
 
-const AUTO_POLLED = new Set(["/api/sessions", "/api/agent/running", "/api/sessions/ui-state", "/api/push/config", "/api/cache-miss-notices", "/api/sessions/stats", "/api/home"]);
+const AUTO_POLLED = new Set(["/api/sessions", "/api/agent/running", "/api/sessions/ui-state", "/api/push/config", "/api/sessions/stats", "/api/home"]);
 const DENIED_MEMO = new Map<string, number>();
 function vendorDenied(userId: string, method: string, path: string): void {
   const key = `${userId}|${path.replace(/[0-9a-f-]{8,}/gi, ":id")}`;
@@ -125,10 +153,15 @@ export async function gate(req: NextRequest, failed: boolean): Promise<NextRespo
     return isApi ? json(403, "vendor_fenced: the maintenance account cannot open this") : NextResponse.redirect(new URL("/", req.url));
   }
   headers.set(UID_HEADER, user.id);
+  headers.set(VERSION_HEADER, String(user.token_version));
+  headers.set(EXPIRY_HEADER, String(payload!.exp * 1000));
   touchActive(user.id); // 使用者紀錄: last online (one write a minute per person)
 
   // A terminal is a shell on the server: it would bypass every member permission, so it is closed to ALL roles (administrators too).
   if (terminalClosed(path)) return json(403, "terminal_closed: the workspace terminal is turned off");
+
+  // Proxy changes can reroute provider requests for every account in the process.
+  if (path === "/api/http-proxy") return json(403, "http_proxy_managed: configure the proxy on the server");
 
   if (mcpSettingsPath(path) && activeAddons().length === 0) return json(404, "Not found");
 
@@ -142,17 +175,73 @@ export async function gate(req: NextRequest, failed: boolean): Promise<NextRespo
     return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
   }
 
+  const brainSid = sessionIdInPath(path) ?? (path === "/api/agent/debug" ? req.nextUrl.searchParams.get("session") : null);
+  if (brainSid && isBrainSessionId(brainSid)) {
+    if (!canReadBrainSession(brainSid, user.id)) return json(404, "Not found");
+    const agent = `/api/agent/${brainSid}`;
+    const session = `/api/sessions/${brainSid}`;
+    if (method === "GET" && path === `${agent}/events`) {
+      return NextResponse.rewrite(new URL(`/api/tg/brain/session-events/${brainSid}`, req.url), { request: { headers } });
+    }
+    const readable = method === "GET" && [agent, session, `${session}/context`, `${session}/state`].includes(path);
+    const command = method === "POST" && [agent, `${agent}/lease`].includes(path);
+    if (readable) return NextResponse.next({ headers: { "Cache-Control": "no-store" }, request: { headers } });
+    if (!command) return json(404, "Not found");
+  }
+
   // Own model connections (the model picker's 「我的」 group): the merged list for someone who has any; and for EVERY role, on the two
   // routes that can name a model, a personal provider that is not the caller's own is refused (administrators included).
-  if (method === "GET" && path === "/api/models" && usablePersonal(user.id).length > 0) {
-    return NextResponse.rewrite(new URL(`/api/tg/model-list${req.nextUrl.search}`, req.url), { request: { headers } });
+  if (method === "GET" && path === "/api/models") {
+    const url = new URL(req.url);
+    const needsCwd = !url.searchParams.get("cwd");
+    if (needsCwd) {
+      const cwd = allowPersonalModelCwd(user.id);
+      if (!cwd) return json(403, "Access denied");
+      headers.set(MODEL_DEFAULT_CWD_HEADER, "1");
+      url.searchParams.set("cwd", cwd);
+    }
+    const merged = usablePersonal(user.id).length > 0;
+    if (merged) url.pathname = "/api/tg/model-list";
+    if (merged || needsCwd) return NextResponse.rewrite(url, { request: { headers } });
   }
   if (method === "POST" && (path === "/api/agent/new" || (sessionIdInPath(path) && path === `/api/agent/${encodeURIComponent(sessionIdInPath(path) ?? "")}`))) {
     const refused = await personalRefusal(req, user, sessionIdInPath(path));
     if (refused) return json(403, refused);
   }
 
-  if (user.role === "admin") return pass();
+  const subagentId = /^\/api\/subagents\/(?!settings$|profiles$)([^/]+)$/.exec(path)?.[1];
+  if (subagentId) {
+    let id: string;
+    try { id = decodeURIComponent(subagentId); } catch { return json(404, "Not found"); }
+    if (!roomSessionReadable(id)) return json(404, "Not found");
+    if (method === "POST" && !roomSessionWriteAllowed(id)) return json(403, "This conversation is managed by its channel");
+  }
+  if (brainSid && !isBrainSessionId(brainSid)) {
+    if (!roomSessionReadable(brainSid)) return json(404, "Not found");
+    if (path.startsWith("/api/sessions/") && !["GET", "HEAD"].includes(method) && !roomSessionWriteAllowed(brainSid)) {
+      return json(403, "This conversation is managed by its channel");
+    }
+  }
+  if (path === "/api/sessions/ui-state" && ["GET", "HEAD", "POST"].includes(method)) {
+    return NextResponse.rewrite(new URL("/api/tg/sidebar-state", req.url), { request: { headers } });
+  }
+
+  const fencedRead = () => {
+    const url = new URL(req.url);
+    url.pathname = `/api/tg/guarded-read${path.slice(4)}`;
+    return NextResponse.rewrite(url, { request: { headers } });
+  };
+  const bufferedRead = ["GET", "HEAD"].includes(method) &&
+    (path === "/api/sessions/search" || (subagentId && user.role === "admin") || (brainSid && !isBrainSessionId(brainSid)
+      && !path.startsWith("/api/agent/debug")));
+
+  if (user.role === "admin") {
+    if (bufferedRead) return fencedRead();
+    if (method === "POST" && path === "/api/sessions/delete") {
+      return NextResponse.rewrite(new URL("/api/tg/sidebar-delete", req.url), { request: { headers } });
+    }
+    return pass();
+  }
 
   // ---- members ----
   if (path === "/tg/admin" || path.startsWith("/tg/admin/") || path.startsWith("/api/tg/admin/")) {
@@ -163,13 +252,15 @@ export async function gate(req: NextRequest, failed: boolean): Promise<NextRespo
 
   const sid = sessionIdInPath(path);
   if (sid) {
+    if (!memberSessionRouteAllowed(method, path)) return json(403, "Administrator only");
     if (!canAccessSession(user, sid)) return json(403, "You do not have access to this conversation");
     if (method === "POST" && path === `/api/agent/${encodeURIComponent(sid)}`) {
       const denied = await commandDenied(req, MEMBER_COMMANDS, user.id);
       if (denied) return json(403, denied);
     }
-    return pass();
+    return bufferedRead ? fencedRead() : pass();
   }
+  if (bufferedRead) return fencedRead();
   // Members have no home directory of their own on the host: answer with their personal folder.
   if (method === "GET" && path === "/api/home") return NextResponse.json({ home: personalDir(user.id) });
   if (method === "POST" && path === "/api/default-cwd") return NextResponse.json({ cwd: ensurePersonalDir(user.id) });

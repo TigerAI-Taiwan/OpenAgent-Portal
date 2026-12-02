@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { jsonResponse } from "@/lib/json-response";
 import {
   attachSessionProjectInfo,
   getSessionListVersion,
@@ -40,21 +39,10 @@ export async function GET(req: Request) {
     perf?.span("scan+projects");
     let sessions = withSubagentDisplayStatus(mergeSessionLists(persistedSessions, runtimeSessions));
     sessions = await tgAdapter.filterSessions(req, sessions); // TG-HOOK:H03
-    const runningSessionIds = await tgAdapter.filterIds(req, getRunningRpcSessionIds()); // TG-HOOK:H03
+    const runningSessionIds = await tgAdapter.filterIds(req, getRunningRpcSessionIds(), true); // TG-HOOK:H03
     const awaitingInputSessionIds = await tgAdapter.filterIds(req, getAwaitingInputRpcSessionIds()); // TG-HOOK:H03
     const completionNotificationSuppressedSessionIds = await tgAdapter.filterIds(req, getCompletionNotificationSuppressedRpcSessionIds()); // TG-HOOK:H03
-    return perf?.attach(jsonResponse(
-      req,
-      {
-        sessions,
-        sessionListVersion,
-        runningSessionIds,
-        awaitingInputSessionIds,
-        completionNotificationSuppressedSessionIds,
-      },
-      { headers: { "Cache-Control": "no-store" } },
-    )) ?? jsonResponse(
-      req,
+    const response = NextResponse.json(
       {
         sessions,
         sessionListVersion,
@@ -64,6 +52,7 @@ export async function GET(req: Request) {
       },
       { headers: { "Cache-Control": "no-store" } },
     );
+    return perf?.attach(response) ?? response;
   } catch (error) {
     return NextResponse.json(
       { error: String(error) },

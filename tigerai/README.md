@@ -88,7 +88,7 @@ Pages: `/tg/login`, `/tg/rooms`, `/tg/prompts`, `/tg/account`, `/tg/admin`.
 ## Tests and checks
 
 ```bash
-node tigerai/tools/check-hooks.mjs          # every TG-HOOK present, nothing unlisted, new routes/session creators flagged
+node tigerai/adapter/check-hooks.mjs          # every TG-HOOK present, nothing unlisted, new routes/session creators flagged
 node tigerai/tools/check-public.mjs         # hygiene scan of what this fork added (internal names + secret shapes: sk-ant-, sk-or-, sk-, JWT, AIza, nvapi-, AWS, GitHub/GitLab/Slack, bearer, 40-hex)
 node tigerai/tools/check-public.mjs --staged            # only what is staged, from the index (pre-commit)
 node tigerai/tools/check-public.mjs <base> --history    # also every line any commit since <base> ever added (run before a public push)

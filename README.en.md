@@ -8,7 +8,7 @@ Colleagues don't need to learn AI first: they leave their work in plain words. T
 
 Self-hosted on your own machine, based on pi-agent and pi-web.
 
-[繁體中文](README.md) · Community Edition 1.1.x-ce · no user limit
+[繁體中文](README.md) · Community Edition 1.2.0-ce · no user limit
 
 ---
 
@@ -61,7 +61,7 @@ The three editions and the suggested adoption path are in [EDITIONS.md](EDITIONS
 
 ## Quick install (Docker)
 
-You need a machine that runs Docker (with `docker compose`). Image `ghcr.io/tigerai-taiwan/openagent-portal:1.1.2-ce`, default port **30161**.
+You need a machine that runs Docker (with `docker compose`). Release image tag `ghcr.io/tigerai-taiwan/openagent-portal:1.2.0-ce`, default port **30161**.
 
 1. Get this repo (`compose.yaml` and `.env.example` are in it), copy `.env.example` to `.env`, and fill in at least these three lines:
 
@@ -92,6 +92,41 @@ The full guide (`compose.yaml` excerpt, environment variables, LAN access, speec
 - **Web research**: only the search keywords are sent.
 
 **Administrators can read members' conversations** (read-only, every view is audited), and the members' settings page always says so.
+
+## 1.2.0-ce
+
+### New features
+
+- **Enterprise Brain** brings together knowledge entries and human review, Genie answers with citations to original channel messages, AI extraction and nightly map building, knowledge maps, a private advisor, and suggestion cards. AI extraction and nightly map building are each off by default. Readers must have access to every required source behind derived content. Administrators must also be members of each source channel.
+- **Compliance full-text search** lets designated current administrators search across channels and retract or purge matching content. Set their account IDs with `TIGERAI_BRAIN_COMPLIANCE_ADMINS`, which defaults to empty. This grant applies only to compliance search and purge. See the [Enterprise Brain guide](tigerai/docs/BRAIN.md) for configuration and operation.
+- **Upstream sync** brings pi-web v0.20.0 and pi SDK 1.7.0. Session search includes accessible side-chat content, and `#` references can quote private sessions owned by the same active account. Forking into another directory and writing through the file explorer require an administrator. The Community Edition terminal is closed to all roles.
+
+### Security fixes
+
+These issues affect 1.1.x, including the published **1.1.2-ce**. Upgrade to receive the fixes.
+
+- Permanent channel purge blocks access atomically before removing SDK session files and identifiable derived copies. Related sessions cannot be read or started once the purge begins.
+- Generic session routes refuse rename, auto-name, delete, and fork operations on shared channel sessions. Authorized channel members retain read-only access.
+- Sidebar state is isolated per account. Permanent account purge also removes identifying data for that account from other users' sidebars.
+
+### Upgrade notes
+
+1. **Sidebar preferences start empty for each account.** This covers pins, archived sessions, read markers, and custom project names. The old shared preferences lack authorship records, so the upgrade assigns them to no account.
+2. **Back up and restore the database with its matching `room-revocation.key`.** The key sits next to `tigerai.db` in the TigerAI data directory. With default Compose settings, that is `/home/node/.pi/agent/tigerai/` in the `pi-agent-data` volume. Custom deployments use `TIGERAI_DATA_DIR` when set, then the `tigerai/` directory under `PI_CODING_AGENT_DIR`.
+3. **Enterprise Brain is off by default.** To enable it, set both `TIGERAI_BRAIN_ENABLED=1` and `TIGERAI_ENABLED=1` in the container. See the [installation guide](docs/INSTALL.en.md) for Compose and backup steps.
+
+### Known limitations
+
+- Genie's numeric checks cannot identify the subject, negation, or conditions and may mix up numbers for different part numbers in the same passage. The answer area prompts readers to open the citations and verify the wording.
+- The global message sequence `seq` can reveal overall activity levels. Timing differences between authorized and unauthorized requests have yet to be measured.
+- The upstream `session-list-scanner` incremental index may follow symlinks outside the SDK session store for its internal inventory. External content is not returned, and purges do not delete external targets.
+- External model gateways and backups require their own retention controls.
+- The authorization generation uses a global counter. A tracked permission change invalidates all private advisor sessions, which must then be reopened.
+
+## 1.1.3-ce security fixes
+
+- **In a channel, the AI reaches what every current member may reach.** A channel's AI conversation is shared, so what one member's access pulled in used to be repeated to the next member. n8n workflows, n8n connectors and web search now use the **intersection** over all current members; when a change narrows that scope the AI starts a new conversation (the old file is kept; only an administrator can open it). Visible effect: after someone without access joins, the AI no longer remembers earlier turns and some workflows disappear.
+- **Disabling a member stops their work at once.** Their live conversations are closed, queued @AI requests are dropped, a running one is aborted and not posted. After the owner of a channel is disabled, @AI there answers "paused" until an administrator hands the channel over (離職與交接).
 
 ## Editions
 

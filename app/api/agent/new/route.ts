@@ -6,15 +6,13 @@ import { allowFileRoot } from "@/lib/file-access";
 import { invalidateSessionListCache } from "@/lib/session-reader";
 import { startRpcSession } from "@/lib/rpc-manager";
 import { cwdMissingBody } from "@/lib/missing-cwd";
+import { isThinkingLevel } from "@/lib/thinking-levels";
+import { errorMessage } from "@/lib/errors";
 import * as tgAdapter from "@/tigerai/adapter";
-
-const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 function parseThinkingLevel(value: unknown): ThinkingLevel | undefined {
   if (value === undefined) return undefined;
-  if (typeof value === "string" && THINKING_LEVELS.has(value as ThinkingLevel)) {
-    return value as ThinkingLevel;
-  }
+  if (isThinkingLevel(value)) return value;
   throw new Error(`Invalid thinking level: ${String(value)}`);
 }
 // POST /api/agent/new  body: { cwd: string; type: string; message?: string; ... }
@@ -46,7 +44,7 @@ export async function POST(req: Request) {
       }, { status: 400 });
     }
 
-    const tgBad = await tgAdapter.checkCwd(req, cwd); // TG-HOOK:H06
+    const tgBad = await tgAdapter.guardNewSession(req, cwd, command.type); // TG-HOOK:H06
     if (tgBad) return tgBad;
 
     // Use a one-time key so startRpcSession's lock doesn't conflict with real session ids
@@ -60,7 +58,7 @@ export async function POST(req: Request) {
     // that share a key onto one session. Date.now() (ms resolution) collides for
     // requests in the same millisecond, merging two new sessions into one.
     const tempKey = `__new__${randomUUID()}`;
-    const tgRole = await tgAdapter.pendingRoleFor(req, tempKey); // TG-HOOK:H06
+    const tgRole = await tgAdapter.pendingRoleFor(req, tempKey, cwd, promptCommand, provider && modelId ? { provider, modelId } : undefined, explicitThinkingLevel); // TG-HOOK:H06
     if (tgRole instanceof Response) return tgRole; // TG-HOOK:H06
     const { session, realSessionId } = await startRpcSession(tempKey, "", cwd, {
       ...(toolNames ? { toolNames } : {}),
@@ -77,6 +75,8 @@ export async function POST(req: Request) {
     allowFileRoot(cwd);
     invalidateSessionListCache();
 
+    // Answers before session_start has finished when it waits on an extension dialog (#1678):
+    // the page opens the event stream that shows the dialog only once this reply names the id.
     const state = await session.send({ type: "get_state" }) as {
       model?: { id: string; provider: string };
       thinkingLevel?: string;
@@ -108,7 +108,7 @@ export async function POST(req: Request) {
     });
   } catch (error) {
     return NextResponse.json({
-      error: error instanceof Error ? error.message : String(error),
+      error: errorMessage(error),
       ...(commandType === "prompt" && !promptAccepted
         ? { code: "prompt_rejected", accepted: false }
         : {}),

@@ -3,6 +3,7 @@ import { type InlineExtension } from "@earendil-works/pi-coding-agent";
 import { writeAudit } from "../accounts/audit";
 import { identityForSession } from "../adapter/identity";
 import { roomSpeaker } from "../rooms/speaker";
+import { scopedList } from "../rooms/audience";
 import { mcpSignature, planMcpSync } from "./sync";
 import { isConnectorServer } from "./runtime-templates";
 import { mcpServersFor } from "./service";
@@ -38,9 +39,9 @@ export function createMcpExtension(): InlineExtension {
     factory: (pi) => {
       const registered = new Map<string, string>(); // server name -> signature of what was registered
 
-      const syncMcp = (person: { id: string; role: "admin" | "member" } | null) => {
+      const syncMcp = (person: { id: string; role: "admin" | "member" } | null, sessionId?: string) => {
         try {
-          const wanted = new Map((person ? mcpServersFor(person) : []).map((s) => [s.key, s]));
+          const wanted = new Map((person ? scopedList(sessionId, person, mcpServersFor, (s) => s.id) : []).map((s) => [s.key, s]));
           const plan = planMcpSync(registered, wanted);
           for (const name of plan.unregister) { pi.unregisterMcpServer(name); registered.delete(name); }
           for (const name of plan.register) {
@@ -70,10 +71,10 @@ export function createMcpExtension(): InlineExtension {
         try { while (!ready() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 150)); } catch { /* never break the conversation */ }
         for (const [name, sig] of todo) waited.add(`${name}|${sig}`);
       };
-      pi.on("session_start", (_event, ctx) => syncMcp(who(ctx)));
+      pi.on("session_start", (_event, ctx) => syncMcp(who(ctx), sidOf(ctx)));
       const sidOf = (ctx: { sessionManager: { getSessionId(): string } }) => { try { return ctx.sessionManager.getSessionId(); } catch { return undefined; } };
       // A new prompt = the user spoke again: the "web content was read" flag of the previous turn no longer applies.
-      pi.on("before_agent_start", async (_event, ctx) => { clearTurn(sidOf(ctx)); syncMcp(who(ctx)); await awaitTools(); return undefined; });
+      pi.on("before_agent_start", async (_event, ctx) => { clearTurn(sidOf(ctx)); syncMcp(who(ctx), sidOf(ctx)); await awaitTools(); return undefined; });
 
       const pending = new Map<string, { person: string; connector: string; template: string; tool: string; write: boolean; serverId: string; create: boolean }>();
       pi.on("tool_call", (event, ctx) => {
@@ -82,7 +83,7 @@ export function createMcpExtension(): InlineExtension {
         const person = who(ctx);
         // Checked again here, not only hidden at registration: the list can change while a conversation is open.
         // pi turns "-" in a server name into "_" inside tool names, so compare in that form.
-        const server = person ? mcpServersFor(person).find((s) => s.key.replace(/-/g, "_") === m[1].replace(/-/g, "_")) : undefined;
+        const server = person ? scopedList(sidOf(ctx), person, mcpServersFor, (s) => s.id).find((s) => s.key.replace(/-/g, "_") === m[1].replace(/-/g, "_")) : undefined;
         const ok = !!server && (server.allow.includes("*") || server.allow.includes(m[2]));
         const info = { connector: server?.name ?? m[1], template: server?.template ?? null, tool: m[2] };
         const deny = (reason: string, outcome: string) => {

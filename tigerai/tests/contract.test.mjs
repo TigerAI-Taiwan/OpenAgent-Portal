@@ -3,6 +3,7 @@
 // Needs: E2E_BASE_URL, ADMIN_EMAIL/PASSWORD, MEMBER_A_*/MEMBER_B_* and TIGERAI_DATA_DIR. Skips when absent.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { Client } from "../tools/client.mjs";
@@ -37,8 +38,22 @@ T("S1: anonymous requests are refused or sent to the login page", async () => {
   const root = await anon.get("/");
   assert.equal(root.status, 307);
   assert.match(root.headers.get("location"), /\/tg\/login/);
+  assert.match(root.headers.get("content-security-policy"), /^frame-ancestors 'self'/);
   assert.match((await anon.get("/login")).headers.get("location"), /\/tg\/login/);
   assert.equal((await anon.get("/tg/login")).status, 200);
+});
+
+T("S1: server-wide settings stay restricted", async () => {
+  for (const path of ["/api/notices", "/api/queue-modes"]) {
+    assert.equal((await state.a.get(path)).status, 403, path);
+    assert.equal((await state.admin.get(path)).status, 200, path);
+  }
+  for (const client of [state.a, state.admin]) {
+    const proxy = await client.get("/api/http-proxy");
+    assert.equal(proxy.status, 403);
+    assert.match(proxy.json.error, /^http_proxy_managed:/);
+    assert.equal((await client.post("/api/terminal", { cwd: state.aHome })).status, 403);
+  }
 });
 
 T("S1: a forged x-tg-uid header is ignored", async () => {
@@ -154,6 +169,8 @@ T("S2: search and the session list show a finished conversation only to its owne
   assert.equal(Object.keys((await state.a.post("/api/sessions/stats", { ids: [id] })).json.stats).length, 1);
   // a copy made by B of A's conversation is refused; A's own fork is registered to A
   assert.equal((await state.b.post(`/api/sessions/${id}/fork`, {})).status, 403);
+  assert.equal((await state.a.post(`/api/sessions/${id}/fork`, { cwd: state.bHome })).status, 403);
+  assert.equal((await state.a.get(`/api/sessions/${id}/unreviewed`)).status, 403);
   const fork = await state.a.post(`/api/sessions/${id}/fork`, {});
   assert.equal(fork.status, 200, fork.text);
   assert.equal((await state.a.get(`/api/sessions/${fork.json.sessionId}`)).status, 200);
@@ -201,9 +218,16 @@ T("S2: a member's /reload does not bring the shell tools back", async () => {
 });
 
 T("S2: admin-only upstream routes are closed to members", async () => {
-  for (const [m, p] of [["GET", "/api/models-config"], ["GET", "/api/plugins"], ["POST", "/api/sessions/delete"], ["GET", "/api/mcp"], ["GET", "/api/auth/providers"], ["GET", "/api/worktrees"], ["GET", "/api/git/status"], ["GET", "/api/agent/debug"], ["GET", "/api/terminal"]]) {
+  for (const [m, p] of [["GET", "/api/models-config"], ["GET", "/api/plugins"], ["POST", "/api/sessions/delete"], ["GET", "/api/auth/providers"], ["GET", "/api/worktrees"], ["GET", "/api/git/status"], ["GET", "/api/agent/debug"], ["GET", "/api/terminal"]]) {
     assert.equal((await state.a.req(m, p, m === "POST" ? {} : undefined)).status, 403, `${m} ${p}`);
   }
+});
+
+T("S2: upstream MCP settings are hidden without a consultant add-on", async () => {
+  // 64f5e792 hides the upstream settings route without a licensed add-on.
+  // Both roles get 404 so a permission error cannot reveal that the route exists.
+  assert.equal((await state.a.get("/api/mcp")).status, 404, "member");
+  assert.equal((await state.admin.get("/api/mcp")).status, 404, "administrator");
 });
 
 T("S2: an administrator's own session keeps full tools", async () => {
@@ -262,6 +286,8 @@ T("S3: the AI conversation of a room: members share it read-only, outsiders and 
   const sid = made.json.sessionId;
   assert.equal((await state.b.post(`/api/tg/rooms/${room.id}/bind`, { sessionId: sid })).status, 200);
   assert.equal((await state.a.get(`/api/agent/${sid}`)).status, 200, "room member A can open it");
+  assert.equal((await state.a.post(`/api/sessions/${sid}/fork`, { side: true })).status, 403);
+  assert.equal((await state.admin.post(`/api/sessions/${sid}/fork`, {})).status, 403);
   assert.equal((await carol.get(`/api/agent/${sid}`)).status, 403, "outsider cannot");
   // the shared conversation is read-only whoever made it
   const roomTools = (await state.a.post(`/api/agent/${sid}`, { type: "get_tools" })).json.data.map((t) => t.name);
@@ -488,10 +514,16 @@ T("S4: org sheet: preview, apply with the digest, a stale or missing digest is r
   const pw = applied.json.initialPasswordsCsv.split("\n").find((l) => l.startsWith(sam.email)).split(",")[2];
   await new Promise((r) => setTimeout(r, 1200));
   assert.equal((await new Client(base).login(sam.email, pw)).mustChangePassword, true);
-  const rows = (await state.admin.get("/api/tg/admin/audit?action=org.import")).json.rows;
-  assert.ok(rows.length >= 1 && /"sha256":"[0-9a-f]{64}"/.test(rows[0].extra));
-  assert.ok(!rows.some((r) => r.extra.includes(pw)));
   state.org = { tag, em };
+
+  const audit = await state.admin.get("/api/tg/admin/audit?action=org.import");
+  assert.equal(audit.status, 200, audit.text);
+  const { rows } = audit.json;
+  const sha256 = createHash("sha256").update(file).digest("hex");
+  // The prefix query includes newer org.import_item rows (3e293d3e).
+  const imports = rows.filter((row) => row.action === "org.import" && JSON.parse(row.extra)?.sha256 === sha256);
+  assert.equal(imports.length, 1, "one summary audit row with the SHA-256 of the applied file");
+  assert.ok(!rows.some((row) => row.extra?.includes(pw)), "no initial password in import audit rows");
 });
 
 T("S4: org sheet: leave disables and keeps the unit; bad files are stopped at the preview", async () => {
@@ -514,10 +546,13 @@ const modelsTest = (name, fn) => test(name, { skip: !(ready && process.env.TIGER
 
 modelsTest("models: only the provisioned /v1 provider is offered, and nothing about models can be changed", async () => {
   for (const c of [state.admin, state.a]) {
-    const list = (await c.get("/api/models")).json;
-    const ids = list.modelList.map((m) => `${m.provider}/${m.id}`);
-    assert.ok(ids.length > 0, "the /v1 model list is offered");
-    assert.ok(ids.every((i) => i.startsWith("tigerai/")), "no other provider is listed: " + ids.join(","));
+    for (const path of ["/api/models", "/api/models?scope=all"]) {
+      const response = await c.get(path);
+      assert.equal(response.status, 200, path);
+      const ids = response.json.modelList.map((m) => `${m.provider}/${m.id}`);
+      assert.ok(ids.length > 0, "the /v1 model list is offered");
+      assert.ok(ids.every((i) => i.startsWith("tigerai/")), "no other provider is listed: " + ids.join(","));
+    }
   }
   const providers = (await state.admin.get("/api/auth/providers")).json;
   assert.deepEqual([providers.oauthProviders, providers.apiKeyProviders], [[], []], "no OAuth / device-code / key sign-in offered");

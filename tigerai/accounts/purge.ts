@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-TigerAI-SUL-Draft
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { finishSecurePurge, securePurge, type PurgeStatus } from "../db/secure-purge";
+import { eraseAccountEntries } from "../knowledge/entries/purge";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { dataDir, workspaceRoot } from "../config";
 import { getDb, inTransaction } from "../db/store";
 import { ServiceError, userById } from "./service";
 import { writeAudit } from "./audit";
+import { sidebarScrubber, scrubAccountSidebars, scrubLegacySidebar } from "./sidebar-purge";
 import { isVendor } from "./vendor";
 import { listPersonal, personalKeyEnvName } from "../provider/personal";
 
@@ -146,14 +149,17 @@ export function scrubAudit(userId: string, email: string, name: string): number 
   return changed;
 }
 
-export async function purge(actor: Actor, userId: string, confirmEmail: unknown, deps: PurgeDeps = defaultDeps): Promise<{ number: number }> {
+export async function purge(actor: Actor, userId: string, confirmEmail: unknown, deps: PurgeDeps = defaultDeps): Promise<{ number: number } & PurgeStatus> {
   const u = target(actor, userId);
   if (String(confirmEmail ?? "").trim().toLowerCase() !== u.email.toLowerCase()) throw new ServiceError("confirm_mismatch", "Type the person's e-mail exactly to confirm", 400);
   const id = u.id;
   // Conversations first (files outside the database): a failure here leaves the account in place so the step can be repeated.
   const sessions = q("SELECT session_id FROM session_owner WHERE user_id=? AND room_id IS NULL", id) as { session_id: string }[];
-  for (const s of sessions) await deps.deleteSession(s.session_id);
   const folder = personalFolder(u.dir_name);
+  const ids = new Set(sessions.map(({ session_id }) => session_id));
+  const scrubSidebar = sidebarScrubber(folder, [id, u.email, u.name, u.dir_name, u.employee_id ?? ""], ids);
+  scrubLegacySidebar(scrubSidebar);
+  for (const s of sessions) await deps.deleteSession(s.session_id);
   if (existsSync(folder) && inside(folder, join(workspaceRoot(), "users"))) rmSync(folder, { recursive: true, force: true });
   // Meetings: transcripts, audio, half-finished uploads (the rows go in the transaction below).
   for (const m of ownedMeetings(id)) { const d = join(meetingsRoot(), m); if (inside(d, meetingsRoot())) rmSync(d, { recursive: true, force: true }); }
@@ -172,41 +178,40 @@ export async function purge(actor: Actor, userId: string, confirmEmail: unknown,
     }
   }
   const db = getDb();
-  // SQLite keeps deleted rows readable in free pages and in the write-ahead log. For this one operation, deleted content is zeroed
-  // (secure_delete) and the log is folded back and truncated afterwards, so "deleted" also holds for the database file.
-  db.exec("PRAGMA secure_delete=ON");
   const number = n("SELECT COUNT(*) AS n FROM audit WHERE action='member.purge'") + 1;
   const { email, name } = u;
-  inTransaction(() => {
-    const del = (sql: string) => db.prepare(sql).run(id);
-    del("DELETE FROM session_owner WHERE user_id=? AND room_id IS NULL");
-    del("DELETE FROM session_roles WHERE user_id=?");
-    db.prepare("UPDATE session_owner SET user_id=? WHERE user_id=?").run(DELETED_ID, id); // a channel's own conversation: nobody inherits it
-    if (tableExists("tg_form_outputs")) del("DELETE FROM tg_form_outputs WHERE owner_id=?");
-    if (tableExists("meetings")) { del("DELETE FROM meeting_action_links WHERE user_id=?"); del("DELETE FROM meeting_uploads WHERE user_id=?"); del("DELETE FROM meetings WHERE owner_id=?"); }
-    for (const sql of [
-      "DELETE FROM registration_requests WHERE user_id=?", "DELETE FROM memberships WHERE user_id=?", "DELETE FROM room_members WHERE user_id=?", "DELETE FROM room_reads WHERE user_id=?",
-      "DELETE FROM agent_menu WHERE user_id=?", "DELETE FROM agent_menu_seeded WHERE user_id=?", "DELETE FROM personal_agents WHERE owner_id=?", "DELETE FROM prompts WHERE owner_id=?",
-      "DELETE FROM push_subs WHERE user_id=?", "DELETE FROM user_activity WHERE user_id=?", "DELETE FROM activity_log WHERE user_id=?", "DELETE FROM wizard_items WHERE recipient_id=?",
-      "DELETE FROM announcement_reads WHERE user_id=?",
-    ]) del(sql);
-    // Channels they created go to the acting administrator (the channel stays; nobody inherits a deleted person).
-    db.prepare("UPDATE rooms SET owner_id=? WHERE owner_id=?").run(actor.id, id);
-    db.prepare("UPDATE room_members SET added_by=? WHERE added_by=?").run(actor.id, id);
-    // The messages stay as a gap in the conversation: no author, no content. (Append-only trigger: lifted for this statement only.)
-    const trig = (db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='rm_no_update'").get() as { sql: string } | undefined)?.sql;
-    if (trig) db.exec("DROP TRIGGER rm_no_update");
-    db.prepare("UPDATE room_messages SET author_id=?, text=?, mentions='[]' WHERE author_id=?").run(DELETED_ID, DELETED_TEXT, id);
-    if (trig) db.exec(trig);
-    db.prepare("DELETE FROM handover_reads WHERE leaver_id=? OR successor_id=?").run(id, id);
-    db.prepare("DELETE FROM handovers WHERE leaver_id=? OR successor_id=?").run(id, id);
-    del("DELETE FROM users WHERE id=?");
+  securePurge(() => {
+    inTransaction(() => {
+      eraseAccountEntries(db, id);
+      scrubAccountSidebars(id, scrubSidebar);
+      const detach = db.prepare("DELETE FROM session_parent WHERE session_id=? OR parent_id=?");
+      for (const sid of ids) detach.run(sid, sid);
+      const del = (sql: string) => db.prepare(sql).run(id);
+      del("DELETE FROM session_owner WHERE user_id=? AND room_id IS NULL");
+      del("DELETE FROM session_roles WHERE user_id=?");
+      db.prepare("UPDATE session_owner SET user_id=? WHERE user_id=?").run(DELETED_ID, id); // a channel's own conversation: nobody inherits it
+      if (tableExists("tg_form_outputs")) del("DELETE FROM tg_form_outputs WHERE owner_id=?");
+      if (tableExists("meetings")) { del("DELETE FROM meeting_action_links WHERE user_id=?"); del("DELETE FROM meeting_uploads WHERE user_id=?"); del("DELETE FROM meetings WHERE owner_id=?"); }
+      for (const sql of [
+        "DELETE FROM registration_requests WHERE user_id=?", "DELETE FROM memberships WHERE user_id=?", "DELETE FROM room_members WHERE user_id=?", "DELETE FROM room_reads WHERE user_id=?",
+        "DELETE FROM agent_menu WHERE user_id=?", "DELETE FROM agent_menu_seeded WHERE user_id=?", "DELETE FROM personal_agents WHERE owner_id=?", "DELETE FROM prompts WHERE owner_id=?",
+        "DELETE FROM account_sidebar_state WHERE user_id=?", "DELETE FROM push_subs WHERE user_id=?", "DELETE FROM user_activity WHERE user_id=?", "DELETE FROM activity_log WHERE user_id=?", "DELETE FROM wizard_items WHERE recipient_id=?",
+        "DELETE FROM announcement_reads WHERE user_id=?",
+      ]) del(sql);
+      // Channels they created go to the acting administrator (the channel stays; nobody inherits a deleted person).
+      db.prepare("UPDATE rooms SET owner_id=? WHERE owner_id=?").run(actor.id, id);
+      db.prepare("UPDATE room_members SET added_by=? WHERE added_by=?").run(actor.id, id);
+      // The messages stay as a gap in the conversation: no author, no content. (Append-only trigger: lifted for this statement only.)
+      const trig = (db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='rm_no_update'").get() as { sql: string } | undefined)?.sql;
+      if (trig) db.exec("DROP TRIGGER rm_no_update");
+      db.prepare("UPDATE room_messages SET author_id=?, text=?, mentions='[]' WHERE author_id=?").run(DELETED_ID, DELETED_TEXT, id);
+      if (trig) db.exec(trig);
+      db.prepare("DELETE FROM handover_reads WHERE leaver_id=? OR successor_id=?").run(id, id);
+      db.prepare("DELETE FROM handovers WHERE leaver_id=? OR successor_id=?").run(id, id);
+      del("DELETE FROM users WHERE id=?");
+    });
+    const scrubbed = scrubAudit(id, email, name);
+    writeAudit("member.purge", actor.id, { number, items: scrubbed });
   });
-  const scrubbed = scrubAudit(id, email, name);
-  writeAudit("member.purge", actor.id, { number, items: scrubbed });
-  // VACUUM rewrites the file without the free pages (older deletions and updates of the same person's rows live there too).
-  try { db.exec("VACUUM"); } catch { /* a reader holds the database: the pages are reused and zeroed by later writes */ }
-  try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch { /* another connection is reading: the log is folded back at the next checkpoint */ }
-  try { db.exec("PRAGMA secure_delete=OFF"); } catch { /* default */ }
-  return { number };
+  return { number, ...await finishSecurePurge() };
 }

@@ -5,14 +5,56 @@
 // logged and the upstream children are rendered, so a fault here can never blank the screen. Permission
 // checks live on the server; nothing here is a security boundary.
 import dynamic from "next/dynamic";
-import { Component, type ReactNode } from "react";
-import { upstreamVisible, type SlotName } from "./layout";
-import { useMe, type MeState } from "./me";
+import { Component, useState, type ReactNode } from "react";
+import { brainSidebarLabel, upstreamVisible, type SlotName } from "./layout";
+import { useMe, type MeState, type TgMe } from "./me";
 import { BellButton, BrandTitle, BrandVersion, FunctionsButton, NewButton, RoomListExtra, SidebarBottom, SignOutButton } from "./parts";
 import { IdleWatcher } from "./IdleWatcher";
 import { ComposerState } from "./ComposerState";
 import { SenderBridge, TruncationActions } from "./truncation";
 import { FallbackNote } from "./FallbackNote";
+
+import { AdminSearch } from "./brain/AdminSearch";
+import { Genie } from "./brain/Genie";
+import { BrainSettings } from "./brain/BrainSettings";
+import { Practices } from "./brain/Practices";
+import { Entries } from "./brain/Entries";
+import { KnowledgeMap } from "./brain/Map";
+import { Modal, Icon } from "./kit";
+
+function BrainEntry({ me, settingsOnly = false }: { me: TgMe | null; settingsOnly?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<"genie" | "entries" | "practices" | "map" | "admin-search">("genie");
+  const close = () => { setOpen(false); setTab("genie"); };
+  const english = currentLang() === "en";
+  const label = brainSidebarLabel(me, english);
+  if (!label || (settingsOnly && me?.role !== "admin")) return null;
+  if (settingsOnly) {
+    const settingsLabel = english ? "Brain settings" : "大腦設定";
+    return <>
+      <button type="button" className="tgx-icon-btn" onClick={() => setOpen(true)}>{settingsLabel}</button>
+      {open && <Modal title={settingsLabel} size="lg" onClose={close}><BrainSettings english={english} /></Modal>}
+    </>;
+  }
+  return (
+    <>
+      <button type="button" data-tg-bottom-item="brain" className="tgx-icon-btn" onClick={() => setOpen(true)}>
+        <Icon name="cpu" size={15} />{label}
+      </button>
+      {open && <Modal title={label} size="lg" onClose={close}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+          <button type="button" className="tgx-btn" aria-pressed={tab === "genie"} onClick={() => setTab("genie")}>{english ? "Ask Genie" : "問 Genie"}</button>
+          <button type="button" className="tgx-btn" aria-pressed={tab === "entries"} onClick={() => setTab("entries")}>{english ? "Entries" : "知識條目"}</button>
+          <button type="button" className="tgx-btn" aria-pressed={tab === "practices"} onClick={() => setTab("practices")}>{english ? "Practices" : "做法頁"}</button>
+          <button type="button" className="tgx-btn" aria-pressed={tab === "map"} onClick={() => setTab("map")}>{english ? "Knowledge map" : "知識地圖"}</button>
+          {me?.role === "admin" && <button type="button" className="tgx-btn" aria-pressed={tab === "admin-search"}
+            onClick={() => setTab("admin-search")}>{english ? "Admin text search" : "管理員全文搜尋"}</button>}
+        </div>
+        {tab === "genie" ? <Genie key={me?.id} english={english} onOpenSource={close} /> : tab === "entries" ? <Entries english={english} /> : tab === "practices" ? <Practices english={english} /> : tab === "map" ? <KnowledgeMap english={english} /> : me?.role === "admin" && <AdminSearch key={me.id} english={english} />}
+      </Modal>}
+    </>
+  );
+}
 
 const RoomView = dynamic(() => import("./RoomView"), { ssr: false });
 
@@ -27,8 +69,8 @@ const REGISTRY: Record<SlotName, Render> = {
   "composer.functions": (ctx) => <FunctionsButton cwd={(ctx.cwd as string | null | undefined) ?? null} />,
   "sidebar.new": (ctx) => <NewButton onNewChat={ctx.onNewChat as () => void} anchor={(ctx.anchor as string | null) ?? null} ready={ctx.ready === true} />,
   "sidebar.list.extra": (ctx) => <RoomListExtra anchor={(ctx.anchor as string | null) ?? null} />,
-  "sidebar.bottom": (ctx) => <SidebarBottom openUpstream={ctx.openUpstream as (section: string) => void} />,
-  "toolbar.right": () => <><IdleWatcher /><BellButton /><SignOutButton /></>,
+  "sidebar.bottom": (ctx, s) => <SidebarBottom openUpstream={ctx.openUpstream as (section: string) => void}>{s.me?.canUseBrain && <BrainEntry key={s.me.id} me={s.me} />}</SidebarBottom>,
+  "toolbar.right": (_ctx, s) => <>{s.me?.canUseBrain && s.me.role === "admin" && <BrainEntry key={s.me.id} me={s.me} settingsOnly />}<IdleWatcher /><BellButton /><SignOutButton /></>,
   "toolbar.tabs": (_c, s, upstream) => (s.status === "on" && !upstreamVisible("toolbar.tabs", s.me) ? null : upstream),
   "onboarding.models": (_c, s) => (s.status === "on" && upstreamVisible("onboarding.models", s.me) ? undefined : null),
   "chat.truncation": (ctx, s) => <TruncationActions unanswered={ctx.unanswered === true} sessionId={(ctx.sessionId as string | undefined) ?? null} streaming={ctx.isStreaming === true} canCompact={ctx.canCompact === true} onCompact={ctx.onCompact as () => void} compacting={ctx.isCompacting === true} admin={s.me?.role === "admin"} />,
@@ -62,7 +104,7 @@ export function useTg(): { keep: (element: string) => boolean; text: (key: strin
     text: (key, fallback) => (s.status === "on" ? TEXTS[key]?.() ?? fallback : fallback),
   };
 }
-import { tr, type Key } from "../pages/i18n";
+import { currentLang, tr, type Key } from "../pages/i18n";
 // Texts upstream has hard-coded in English, keyed by the name the upstream call point passes; add a line here to translate another.
 const TEXTS: Record<string, () => string> = {
   "composer.placeholder": () => tr("placeholder"),

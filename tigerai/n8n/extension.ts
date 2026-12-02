@@ -4,6 +4,7 @@ import { defineTool, type InlineExtension } from "@earendil-works/pi-coding-agen
 import { writeAudit } from "../accounts/audit";
 import { identityForSession } from "../adapter/identity";
 import { roomSpeaker } from "../rooms/speaker";
+import { scopedList } from "../rooms/audience";
 import { callWebhook } from "./call";
 import { webhooksFor } from "./service";
 
@@ -18,12 +19,16 @@ import { webhooksFor } from "./service";
 const MAX_REPLY_CHARS = 8000;
 const TIMEOUT_MS = 30_000;
 
+function sidOf(ctx: { sessionManager: { getSessionId(): string } }): string | undefined {
+  try { return ctx.sessionManager.getSessionId(); } catch { return undefined; }
+}
 function who(ctx: { sessionManager: { getSessionId(): string }; cwd: string }) {
-  let sid: string | undefined;
-  try { sid = ctx.sessionManager.getSessionId(); } catch { sid = undefined; }
-  // A shared room conversation has no owner of its own: it acts as the person who is speaking to it right now.
+  // A shared room conversation has no owner of its own: the person speaking is the actor (audit), but what it may reach
+  // is what every member of the room may reach (rooms/audience.ts), never the speaker's own scope.
+  const sid = sidOf(ctx);
   return roomSpeaker(sid) ?? identityForSession(sid, ctx.cwd);
 }
+const hooksIn = (ctx: { sessionManager: { getSessionId(): string } }, person: NonNullable<ReturnType<typeof who>>) => scopedList(sidOf(ctx), person, webhooksFor, (h) => h.name);
 
 export function createN8nExtension(): InlineExtension {
   return {
@@ -33,7 +38,7 @@ export function createN8nExtension(): InlineExtension {
       pi.on("before_agent_start", (event, ctx) => {
         const person = who(ctx);
         if (!person) return undefined;
-        const hooks = webhooksFor(person);
+        const hooks = hooksIn(ctx, person);
         if (hooks.length === 0) return undefined;
         const lines = hooks.map((h) => `- ${h.name}${h.display_name ? ` (${h.display_name})` : ""}: ${h.description || "(no description)"}`);
         const base = (event as { systemPrompt?: string }).systemPrompt ?? "";
@@ -55,7 +60,7 @@ export function createN8nExtension(): InlineExtension {
           const asked = String(params.name ?? "").trim();
           const name = asked.toLowerCase();
           // The model may pass the display name people use; the id stays the key, and only what this person may use is searched.
-          const hook = person ? webhooksFor(person).find((h) => h.name === name || (h.display_name !== "" && h.display_name === asked)) : undefined;
+          const hook = person ? hooksIn(ctx, person).find((h) => h.name === name || (h.display_name !== "" && h.display_name === asked)) : undefined;
           if (!person || !hook) {
             try { writeAudit("n8n.webhook_denied", person?.id ?? null, { name: name.slice(0, 64) }); } catch { /* */ }
             return text(`No webhook named "${name}" is available to you.`);

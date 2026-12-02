@@ -2,22 +2,30 @@
 // SPDX-License-Identifier: LicenseRef-TigerAI-SUL-Draft
 // 永久刪除個人資料, two steps: list what goes, then type the person's e-mail. The server checks both (accounts/purge.ts).
 import { useEffect, useState } from "react";
-import { tr } from "../pages/i18n";
+import { currentLang, tr } from "../pages/i18n";
+import type { PurgeStatus } from "../db/secure-purge";
 import { Modal, api } from "./kit";
 
 type Preview = { person: { id: string; name: string; email: string }; items: { key: string; label: string; count: number }[]; kept: { label: string; count: number }[] };
 
-export function PurgeDialog({ userId, onClose, onDone }: { userId: string; onClose: () => void; onDone: () => void }) {
+export function purgeStatusText(result: PurgeStatus): string {
+  const complete = result.mediaPurge === "complete";
+  return currentLang() === "en"
+    ? `Logical purge complete. SQLite media purge ${complete ? "complete" : "incomplete"}.`
+    : `邏輯清除完成。SQLite 媒體清除${complete ? "完成" : "未完成"}。`;
+}
+
+export function PurgeDialog({ userId, onClose, onDone }: { userId: string; onClose: () => void; onDone: (result: PurgeStatus) => void }) {
   const [pv, setPv] = useState<Preview | null>(null);
   const [step, setStep] = useState(1);
   const [typed, setTyped] = useState(""); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
   useEffect(() => { void api<Preview>(`admin/users/${userId}/purge`).then((r) => { if (r.ok) setPv(r.data); else setErr(r.data.error ?? tr("error")); }); }, [userId]);
   const go = async () => {
     setBusy(true); setErr("");
-    const r = await api(`admin/users/${userId}/purge`, "POST", { confirmEmail: typed });
+    const r = await api<PurgeStatus>(`admin/users/${userId}/purge`, "POST", { confirmEmail: typed });
     setBusy(false);
     if (!r.ok) { setErr(r.data.error ?? tr("error")); return; }
-    onDone();
+    onDone(r.data);
   };
   return (
     <Modal title={tr("purgeTitle")} size="md" onClose={onClose}>

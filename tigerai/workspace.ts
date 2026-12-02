@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-TigerAI-SUL-Draft
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { workspaceRoot } from "./config";
 import { getDb } from "./db/store";
 import { groupDirsOf, type UserRow } from "./accounts/service";
@@ -39,7 +39,16 @@ export function memberRoots(user: Pick<UserRow, "id">): string[] {
 /** Folders a member may use as a *conversation* cwd: personal folder, or a group folder. Rooms get theirs through the room feature. */
 export function memberCwdAllowed(user: Pick<UserRow, "id">, cwd: string): boolean {
   if (cwd.split(/[\\/]/).includes("..")) return false;
-  return memberRoots(user).some((root) => isInside(cwd, root));
+  if (isRoomCwd(cwd)) return false;
+  let parent = cwd;
+  while (!existsSync(parent) && dirname(parent) !== parent) parent = dirname(parent);
+  return memberRoots(user).some((root) => isInside(parent, root) && isInside(cwd, root));
+}
+
+export function isRoomCwd(cwd: string): boolean {
+  const rooms = resolve(workspaceRoot(), "rooms");
+  const path = resolve(cwd);
+  return path === rooms || path.startsWith(rooms + sep) || isInside(path, rooms);
 }
 
 /** True when this cwd sits in the shared (room) or personal tree: sessions started there run read-only. */

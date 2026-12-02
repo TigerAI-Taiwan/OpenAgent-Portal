@@ -8,7 +8,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { CONTACT, NEW_MENU, SETTINGS_TABS, SIDEBAR_BOTTOM, SKILL_TABS, SLOTS, upstreamVisible, visibleItems } from "../ui/layout.ts";
+import { brainSidebarLabel, CONTACT, NEW_MENU, SETTINGS_TABS, SIDEBAR_BOTTOM, SKILL_TABS, SLOTS, upstreamVisible, visibleItems } from "../ui/layout.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 function walk(dir, out = []) {
@@ -114,7 +114,7 @@ test("labels are i18n keys that exist in the zh table", () => {
 
 test("the bell sits in the toolbar.right slot (no new upstream hook), next to sign-out, and the bubble has no list entry", () => {
   const slots = readFileSync(join(root, "tigerai/ui/slots.tsx"), "utf8");
-  assert.match(slots, /"toolbar\.right": \(\) => <><IdleWatcher \/><BellButton \/><SignOutButton \/><\/>/);
+  assert.match(slots, /"toolbar\.right": [^\n]*<IdleWatcher \/><BellButton \/><SignOutButton \/><\/>/);
   const layout = readFileSync(join(root, "tigerai/ui/layout.ts"), "utf8");
   assert.ok(!/sidebar\.list\.extra.*bulletin/i.test(layout));
   const parts = readFileSync(join(root, "tigerai/ui/parts.tsx"), "utf8");
@@ -123,4 +123,14 @@ test("the bell sits in the toolbar.right slot (no new upstream hook), next to si
   assert.match(store, /POLL_MS = 15_000/);
   assert.match(store, /visibilityState === "visible"/);
   assert.match(store, /export function closeBulletin\(\): void \{ set\(\{ open: null \}\); void refreshSummary\(\)/);
+});
+
+test("the existing sidebar.bottom slot only exposes the brain when /me advertises it", () => {
+  for (const me of [null, member, { ...member, canUseBrain: false }]) {
+    assert.equal(brainSidebarLabel(me, false), undefined);
+  }
+  assert.equal(brainSidebarLabel({ ...member, canUseBrain: true }, false), "企業大腦");
+  assert.equal(brainSidebarLabel({ ...member, canUseBrain: true }, true), "Enterprise Brain");
+  const slots = readFileSync(join(root, "tigerai/ui/slots.tsx"), "utf8");
+  assert.match(slots, /"sidebar\.bottom": .*<BrainEntry .*me=\{s\.me\}/);
 });

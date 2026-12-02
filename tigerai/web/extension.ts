@@ -4,8 +4,8 @@ import { defineTool, type InlineExtension } from "@earendil-works/pi-coding-agen
 import { identityForSession } from "../adapter/identity";
 import { getOwner } from "../rooms/ownership";
 import { roomSpeaker } from "../rooms/speaker";
+import { mayUseWebInAudience } from "../rooms/audience";
 import { ServiceError } from "../accounts/service";
-import { mayUseWeb } from "./settings";
 import { webFetch, webSearch } from "./service";
 import { recordSearchResults, scopeFor } from "./allowlist";
 import { markUntrusted } from "../n8nmcp/turn-guard";
@@ -25,7 +25,9 @@ export const WEB_INSTRUCTION = [
 ].join(" ");
 
 function who(sessionId: string | undefined, cwd: string) {
-  return roomSpeaker(sessionId) ?? identityForSession(sessionId, cwd);
+  const person = roomSpeaker(sessionId) ?? identityForSession(sessionId, cwd);
+  // In a room the web switch must hold for EVERY member, not only the speaker (rooms/audience.ts); otherwise no identity (web_off).
+  return person && mayUseWebInAudience(sessionId, person) ? person : null;
 }
 const sid = (ctx: { sessionManager: { getSessionId(): string } }): string | undefined => { try { return ctx.sessionManager.getSessionId(); } catch { return undefined; } };
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
@@ -38,7 +40,7 @@ export function createWebExtension(): InlineExtension {
     factory: (pi) => {
       pi.on("before_agent_start", (event, ctx) => {
         const person = who(sid(ctx), ctx.cwd);
-        if (!person || !mayUseWeb(person)) return undefined;
+        if (!person) return undefined;
         const base = (event as { systemPrompt?: string }).systemPrompt ?? "";
         return { systemPrompt: `${base}\n\n${WEB_INSTRUCTION}` };
       });

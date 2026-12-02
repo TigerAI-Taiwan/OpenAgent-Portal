@@ -3,6 +3,7 @@
 // Small shared pieces: icons, one stylesheet (only upstream CSS variables), a dialog, a popover position helper.
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { localizeError, tr } from "../pages/i18n";
+import { brainRequestSignal, fetchBrain } from "./me";
 import { ROW_ICONS } from "./layout";
 
 const P: Record<string, string> = {
@@ -333,10 +334,14 @@ export function anchorOf(el: HTMLElement | null, placement: "below" | "above" = 
   return placement === "below" ? { top: r.bottom + 6, left } : { bottom: window.innerHeight - r.top + 6, left };
 }
 
-export async function api<T = Record<string, unknown>>(path: string, method = "GET", data?: unknown): Promise<{ ok: boolean; status: number; data: T & { error?: string } }> {
-  const res = await fetch(`/api/tg/${path}`, { method, headers: data === undefined ? undefined : { "Content-Type": "application/json" }, body: data === undefined ? undefined : JSON.stringify(data), cache: "no-store" });
+export async function api<T = Record<string, unknown>>(path: string, method = "GET", data?: unknown, signal?: AbortSignal): Promise<{ ok: boolean; status: number; data: T & { error?: string } }> {
+  const brain = path.startsWith("brain/");
+  if (brain) signal = brainRequestSignal(signal);
+  const request = brain ? fetchBrain : fetch;
+  const res = await request(`/api/tg/${path}`, { method, headers: data === undefined ? undefined : { "Content-Type": "application/json" }, body: data === undefined ? undefined : JSON.stringify(data), cache: "no-store", signal });
   let json = {} as T & { error?: string };
   try { json = await res.json(); } catch { /* empty body */ }
+  if (brain) signal?.throwIfAborted();
   const j = json as { error?: unknown; code?: unknown };
   if (!res.ok && typeof j.error === "string") j.error = localizeError(j.code, j.error);
   return { ok: res.ok, status: res.status, data: json };

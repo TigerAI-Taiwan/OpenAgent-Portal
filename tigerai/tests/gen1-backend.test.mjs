@@ -54,7 +54,7 @@ test("assignments: create, visibility, accept / complete / return rules", async 
   assert.equal(bad.status, 400);
   const empty = await call(alice, "POST", "assignments", { title: " ", assigneeId: bob.id });
   assert.equal(empty.status, 400);
-  const c = await call(alice, "POST", "assignments", { title: "Send the quote", description: "by Friday", assigneeId: bob.id, dueDate: "2026-12-01" });
+  const c = await call(alice, "POST", "assignments", { title: "Send the quote", description: "by Friday", assigneeId: bob.id, dueDate: new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10) });
   assert.equal(c.status, 201);
   const id = c.json.assignment.id;
   assert.equal(c.json.assignment.status, "open");
@@ -265,6 +265,7 @@ test("sessions/:id/info: roomOnly for a channel's own conversation, not for a pe
   const r = (await call(alice, "POST", "rooms", { name: "Has AI", memberIds: [bob.id] })).json.room.id;
   const { registerOwner } = await import("../rooms/ownership.ts");
   registerOwner("s-room", alice.id, "/x", "room-ai", r);
+  { const { getDb } = await import("../db/store.ts"); getDb().prepare("INSERT INTO room_scope (session_id,room_id,scope,updated_at) VALUES (?,?,?,?)").run("s-room", r, JSON.stringify({ webhooks: [], mcp: [], web: false }), Date.now()); } // 1.1.3-ce: a shared conversation without a scope record is closed to members
   registerOwner("s-mine", bob.id, "/y", "chat", null);
   assert.deepEqual((await call(bob, "GET", "sessions/s-room/info")).json, { roomOnly: true, roomId: r });
   assert.deepEqual((await call(bob, "GET", "sessions/s-mine/info")).json, { roomOnly: false, roomId: null });
@@ -399,7 +400,7 @@ test("role start: header x-agent-role — allowed, not allowed, unknown, absent;
 
 test("role start: the upstream hook keeps a 403 from falling back to a plain conversation", () => {
   const route = readFileSync(new URL("../../app/api/agent/new/route.ts", import.meta.url), "utf8");
-  const a = route.indexOf("pendingRoleFor(req, tempKey)");
+  const a = route.indexOf("pendingRoleFor(req, tempKey,");
   const b = route.indexOf("if (tgRole instanceof Response) return tgRole");
   const c = route.indexOf("startRpcSession(tempKey");
   assert.ok(a > 0 && a < b && b < c, "refusal returns before any session is started");

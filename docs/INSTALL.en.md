@@ -11,7 +11,7 @@ The front page keeps only the shortest path. This page is the full version: the 
 A machine that runs Docker (with `docker compose`). Image:
 
 ```
-ghcr.io/tigerai-taiwan/openagent-portal:1.1.2-ce
+ghcr.io/tigerai-taiwan/openagent-portal:1.2.0-ce
 ```
 
 > Default port: **30161**. To build the image yourself from source: `docker compose up -d --build` (same tag).
@@ -56,7 +56,7 @@ Ships in the repo; excerpt below. The service is called `pi-web`:
 ```yaml
 services:
   pi-web:
-    image: ghcr.io/tigerai-taiwan/openagent-portal:${OAP_IMAGE_TAG:-1.1.2-ce}
+    image: ghcr.io/tigerai-taiwan/openagent-portal:${OAP_IMAGE_TAG:-1.2.0-ce}
     restart: unless-stopped
     environment:
       PORT: "30161"
@@ -81,6 +81,19 @@ The optional services are **not** started by a plain `docker compose up -d`; swi
 docker compose --profile search --profile convert --profile n8n up -d
 ```
 
+## Optional Enterprise Brain
+
+The default Compose file already sets `TIGERAI_ENABLED: "1"` in the container. To enable Enterprise Brain, add the following under `services.pi-web.environment` in `compose.yaml`:
+
+```yaml
+TIGERAI_BRAIN_ENABLED: "1"
+# Optional. Replace the value with comma-separated CE account IDs of current administrators.
+# TIGERAI_BRAIN_COMPLIANCE_ADMINS: "<account ID>,<account ID>"
+```
+
+Run `docker compose up -d` to apply the container settings. Omit these settings to leave Enterprise Brain off. Once enabled, you can turn on nightly extraction, fact cards, and historical backfill separately in Brain settings.
+
+
 ## After starting
 
 1. `docker compose up -d` (add `--profile …` for the optional services) and open <http://127.0.0.1:30161>.
@@ -91,7 +104,7 @@ docker compose --profile search --profile convert --profile n8n up -d
 ## Speech-to-text and backups
 
 - The **speech-to-text service for meeting summaries is separate** (an OpenAI-compatible transcription endpoint); the Portal does not include one. Without it, meeting summaries still work from a pasted transcript.
-- All data lives in Docker volumes; a backup is a copy of the volumes.
+- Stop `pi-web` before backing up the volumes. The default `pi-agent-data` volume is mounted at `/home/node/.pi/agent` in the container. When backing up the TigerAI database separately, include both `tigerai.db` and its sibling `room-revocation.key` if the key has been created. Restore them together to preserve the access blocks for purged channel sessions. If you set `TIGERAI_DATA_DIR`, back up that directory and make sure it is on a persistent mount. Back up any custom workspace mount separately.
 
 ## Without the TigerAI layer
 

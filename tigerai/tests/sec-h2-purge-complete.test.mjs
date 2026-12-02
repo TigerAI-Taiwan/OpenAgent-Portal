@@ -37,6 +37,19 @@ const KEY = "sk-amy-secret-key-7777";
 const folder = personalDir(amy.id);
 mkdirSync(join(folder, "my-skills", "my-a"), { recursive: true }); writeFileSync(join(folder, "my-skills", "my-a", "SKILL.md"), "x");
 registerOwner("sess-amy", amy.id, folder, "chat", null);
+const unrelatedProject = join(dir, "ordinary-project");
+const sidebar = {
+  version: 1, revision: 4,
+  sessions: { "sess-amy": { pinnedAt: 1 }, "other-session": { pinnedAt: 1 } },
+  projects: { [folder]: { root: folder, pinnedAt: 1 }, [unrelatedProject]: { root: unrelatedProject, pinnedAt: 1 } },
+  projectOrder: [folder, unrelatedProject],
+  projectNames: { [folder]: amy.name, [unrelatedProject]: `Notes for ${amy.email}` },
+  readAt: { "sess-amy": 1, "other-session": 1 },
+};
+getDb().prepare("INSERT INTO account_sidebar_state VALUES (?,?,?)").run(admin.id, sidebar.revision, JSON.stringify(sidebar));
+mkdirSync(process.env.PI_CODING_AGENT_DIR, { recursive: true });
+const legacySidebar = join(process.env.PI_CODING_AGENT_DIR, "pi-web-session-state.json");
+writeFileSync(legacySidebar, JSON.stringify(sidebar));
 personal.setPersonalSwitches(admin.id, { allow: true });
 const conn = await personal.addPersonal(amy.id, { name: "mine", baseUrl: "http://127.0.0.1:9/v1", apiKey: KEY, models: ["m"] });
 const cid = personal.listPersonal(amy.id)[0].id;
@@ -96,5 +109,15 @@ test("after the purge: no path, file content, database row or environment variab
   assert.notEqual(meta.ownerId, amy.id);
   for (const root of [process.env.TIGERAI_DATA_DIR, process.env.PI_CODING_AGENT_DIR, workspaceRoot()]) if (existsSync(root)) assert.deepEqual(walk(root), [], `leftovers under ${root}`);
   assert.deepEqual(dbHits(), [], "database rows still naming the person");
+  const prefs = getDb().prepare("SELECT revision,state FROM account_sidebar_state WHERE user_id=?").get(admin.id);
+  assert.equal(prefs.revision, 5);
+  for (const state of [JSON.parse(prefs.state), JSON.parse(readFileSync(legacySidebar, "utf8"))]) {
+    assert.deepEqual(Object.keys(state.projects), [unrelatedProject]);
+    assert.deepEqual(state.projectOrder, [unrelatedProject]);
+    assert.deepEqual(Object.keys(state.sessions), ["other-session"]);
+    assert.deepEqual(Object.keys(state.readAt), ["other-session"]);
+    assert.deepEqual(Object.keys(state.projectNames ?? {}), []);
+  }
+
   console.log("paths checked:", checked.length, "+ full scan of data dir, agent dir, workspace and every database table");
 });

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-TigerAI-SUL-Draft
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import packageJson from "../../package.json" with { type: "json" };
 import { getDb } from "../db/store";
 import { dataDir } from "../config";
 
@@ -8,7 +9,7 @@ import { dataDir } from "../config";
  * 系統狀態 for the administrator and the maintenance account: version, how long it has been up, the size of the database and the
  * backups that sit next to it (names, sizes, times only). Counts, never people: nothing here names a member.
  */
-export const PRODUCT_VERSION = "1.1.0-ce";
+export const PRODUCT_VERSION = packageJson.version;
 
 export function systemStatus(now = Date.now()): Record<string, unknown> {
   const db = getDb();

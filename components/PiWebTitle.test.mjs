@@ -80,35 +80,24 @@ test("the brand is a button named for what its click shows, with the brand's tex
   }
 });
 
-test("the brand's text sits in the chevron column and is never cut at the sidebar's minimum", async () => {
+test("the brand stays in the chevron column and can truncate", async () => {
   const brand = rule(".sidebar-brand");
   // Its text in the chevron column: the tree's 6px inset and a toggle's 5px.
   const [marginLeft] = brand.match(/margin: 0 0 0 (\d+)px;/).slice(1).map(Number);
   const [paddingLeft] = brand.match(/padding: \d+px (\d+)px;/).slice(1).map(Number);
   assert.equal(marginLeft + paddingLeft, 6 + 5);
 
-  // At the sidebar's minimum (its line off), beside New's + and the search
-  // (36px cells each), "TigerAI" fits in its 15px code type (0.6em a
-  // character), and the versions in the 11px of data-fit 2.
+  // Keep room for New, Search and Sort by date at the sidebar minimum width.
   assert.match(brand, /(?:^|\s)font-family: var\(--font-mono\);/);
   assert.match(brand, /(?:^|\s)font-size: 15px;/);
   assert.match(css, /\.sidebar-header\[data-fit="2"\] \.sidebar-brand \{\s*font-size: 11px;\s*\}/);
-  const room = SIDEBAR_MIN_WIDTH - 1 - 36 - 36;
-  const box = (text, fontSize) => marginLeft + 2 * paddingLeft + text.length * 0.6 * fontSize;
-  // TigerAI overlay (app/tigerai-theme.css): sans text (~0.58em per character); at the narrowest fit
-  // step (data-fit="2", 11px) the logo is hidden so the name still fits the minimum width.
-  const overlayBox = (text, fontSize) => marginLeft + 2 * paddingLeft + text.length * 0.58 * fontSize;
-  // The full product name (one name everywhere) is longer than the old short one and no longer fits whole at the
-  // 180px minimum: there it is cut with an ellipsis instead of wrapping or pushing New and Search.
-  void overlayBox;
-  assert.match(await readFile(new URL("../app/tigerai-theme.css", import.meta.url), "utf8"), /\.sidebar-brand \{[^}]*text-overflow: ellipsis;/);
-  assert.match(await readFile(new URL("../app/tigerai-theme.css", import.meta.url), "utf8"), /data-fit="2"\] \.sidebar-brand::before \{\s*display: none;/);
+  const cells = 3 * 36;
+  const theme = await readFile(new URL("../app/tigerai-theme.css", import.meta.url), "utf8");
+  assert.match(theme, /\.sidebar-brand \{[^}]*text-overflow: ellipsis;/);
+  assert.match(theme, /data-fit="2"\] \.sidebar-brand::before \{\s*display: none;/);
+  assert.ok(SIDEBAR_MIN_WIDTH - 1 - cells > marginLeft + 2 * paddingLeft);
   const piPackage = JSON.parse(await readFile(new URL("../node_modules/@earendil-works/pi-coding-agent/package.json", import.meta.url), "utf8"));
-  // Fork: "1.1.2-ce" + the pi version no longer fits 11px in the minimum width
-  // (upstream's plain "1.1.2" did), so the versions are cut with the same
-  // ellipsis as the product name (asserted above) instead of being required to
-  // fit whole. Still pin that the versions text is non-empty and bounded.
+  // The CE suffix can make the version text too wide. It shares the brand's ellipsis.
   const versions = brandVersionText(packageJson.version, piPackage.version);
   assert.ok(versions.length > 0 && versions.length <= 40, versions);
-  assert.ok(room > 0);
 });

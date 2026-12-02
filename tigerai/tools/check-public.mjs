@@ -18,7 +18,6 @@ const history = args.includes("--history");
 const base = args.find((a) => !a.startsWith("--")) ?? "origin/main";
 const gitRaw = (...a) => execFileSync("git", a, { cwd: root, encoding: "utf8", maxBuffer: 512 * 1024 * 1024 });
 const git = (...a) => gitRaw(...a).split("\n").filter(Boolean);
-const skip = (f) => f === "package-lock.json" || f === "package.json"; // version ranges look like addresses
 
 let files;
 if (staged) files = git("diff", "--cached", "--name-only", "--diff-filter=ACMR");
@@ -27,7 +26,6 @@ else files = [...new Set([...git("diff", "--name-only", `${base}...HEAD`), ...gi
 let bad = 0;
 const report = (f, line, label) => { console.error(`${f}:${line}: ${label}`); bad++; };
 for (const f of files) {
-  if (skip(f)) continue;
   let text;
   try {
     if (staged) text = gitRaw("show", `:${f}`);
@@ -45,7 +43,7 @@ if (history && !staged) {
   for (const l of log.split("\n")) {
     if (l.startsWith("@@COMMIT ")) { sha = l.slice(9); commits++; continue; }
     if (l.startsWith("+++ b/")) { file = l.slice(6); continue; }
-    if (l.startsWith("+++") || !l.startsWith("+") || skip(file)) continue;
+    if (l.startsWith("+++") || !l.startsWith("+")) continue;
     for (const label of scanLine(file, l.slice(1))) report(`${file}@${sha}`, "+", `${label} (in history)`);
   }
 }

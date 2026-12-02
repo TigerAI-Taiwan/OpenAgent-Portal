@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-TigerAI-SUL-Draft
 import { NextResponse } from "next/server";
-import { tgEnabled } from "../config";
+import { brainEnabled, tgEnabled } from "../config";
 import { identityOf } from "../adapter";
 import {
   ServiceError, authenticate, createGroup, createUser, deleteGroup, listGroups, listUsers, resetPassword,
@@ -54,6 +54,7 @@ import { verifyPassword } from "../accounts/password";
 import { wizardRoutes } from "./wizards";
 import { isPendingLogin } from "../register/service";
 import { joinCodeRoutes, registerAdmin, registerPublic, requestRoutes } from "./register";
+import { brainRoutes } from "./brain";
 import { knowledgeRoutes } from "./knowledge";
 import { slidesRoutes, webAdminRoutes } from "./web";
 import { roomWizardState } from "../wizards/engine";
@@ -113,7 +114,7 @@ async function installedSkills(userId: string): Promise<{ name: string; descript
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
 export async function handle(req: Request, segments: string[]): Promise<Response> {
-  if (!tgEnabled()) return fail(404, "Not found");
+  if (!tgEnabled() || (segments[0] === "brain" && !brainEnabled())) return fail(404, "Not found");
   try {
     return await dispatch(req, segments);
   } catch (error) {
@@ -130,12 +131,30 @@ async function dispatch(req: Request, seg: string[]): Promise<Response> {
   if (a === "login" && method === "POST") return login(req);
   if (a === "register") return registerPublic(req, method, b); // 學生自行註冊: public; the switch (default off) is checked inside
 
-  const who = identityOf(req);
+  const who = identityOf(req, a === "brain");
   if (!who) return fail(401, "Authentication required");
   const actor = { id: who.userId, role: who.role };
   const vendor = isVendor(who.userId);
   // Defence in depth: the proxy already fenced the maintenance account; a routing mistake must not open anything to it.
   if (vendor && !vendorAllows(method, `/api/tg/${seg.join("/")}`)) return fail(403, "vendor_fenced: the maintenance account cannot open this");
+
+  if (a === "brain" && userById(actor.id)?.must_change_pw) return fail(403, "password_change_required");
+
+  if (a === "sidebar-delete" && !b && method === "POST") {
+    if (actor.role !== "admin" || userById(actor.id)?.must_change_pw) return fail(403, "Administrator only");
+    return (await import("../adapter/sidebar-delete")).sidebarDelete(req);
+  }
+
+  if (a === "sidebar-state" && !b && ["GET", "HEAD", "POST"].includes(method)) {
+    if (userById(actor.id)?.must_change_pw) return fail(403, "password_change_required");
+    return (await import("../adapter/sidebar-state")).sidebarState(req);
+  }
+
+  if (a === "brain" && b === "session-events" && c && !d && method === "GET") {
+    const { brainEventResponse } = await import("../brain/rpc-events");
+    return brainEventResponse(req, c, actor.id, who.tokenVersion, who.expiresAt);
+  }
+  if (a === "brain") return brainRoutes(method, seg.slice(1), req, actor.id, body, who.tokenVersion);
 
   if (a === "logout" && method === "POST") {
     writeAudit("auth.logout", who.userId);
@@ -147,7 +166,7 @@ async function dispatch(req: Request, seg: string[]): Promise<Response> {
     let homeDir: string | null = null;
     try { homeDir = ensurePersonalDir(u.id); allowFileRoot(homeDir); } catch (error) { console.error("[tigerai] personal folder:", error); } // first login: the folder the sidebar lists; browsable from the start (a fresh folder has no session yet to allow it)
     // personalModels: how many of their own model connections are usable now (the picker shows 「我的」 for them; the page needs no list for it).
-    return out({ homeDir, id: u.id, name: u.name, email: u.email, role: u.role, mustChangePassword: !!u.must_change_pw, isHead: head, canCreateRoom: true, personalModels: usablePersonal(u.id).length, canUserLog: !vendor && userlog.mayUse({ id: u.id, role: u.role }), isVendor: vendor, idleMinutes: idleMinutes() });
+    return out({ homeDir, id: u.id, name: u.name, email: u.email, role: u.role, mustChangePassword: !!u.must_change_pw, isHead: head, canCreateRoom: true, personalModels: usablePersonal(u.id).length, canUserLog: !vendor && userlog.mayUse({ id: u.id, role: u.role }), isVendor: vendor, ...(brainEnabled() && !vendor && !u.must_change_pw ? { canUseBrain: true } : {}), idleMinutes: idleMinutes() });
   }
   if (a === "account" && b === "password" && method === "POST") {
     const input = await body(req);
@@ -176,7 +195,7 @@ async function dispatch(req: Request, seg: string[]): Promise<Response> {
   if (a === "knowledge") return knowledgeRoutes(req, method, actor, [b, c, d, seg[4]]);
   if (a === "agents" && !b && method === "GET") {
     // Roles this person may @: names and descriptions only.
-    return out({ agents: agentsFor(actor).map((x) => ({ id: x.id, name: x.name, description: x.description })) });
+    return out({ agents: agentsFor(actor, { room: true }).map((x) => ({ id: x.id, name: x.name, description: x.description })) });
   }
   if (a === "agents") return personalAgents(req, method, actor, [b, c]);
   if (a === "prompts") return prompts(req, method, actor, [b, c, d]);
@@ -230,6 +249,7 @@ async function dispatch(req: Request, seg: string[]): Promise<Response> {
   // Own model connections: what the person sees and edits (the owner only; every function takes the caller's id, never an id from the URL).
   if (a === "personal-models") return personalRoutes(req, method, actor, [b, c], await bodyOrEmpty(req, method));
   if (a === "model-list" && method === "GET") return mergedModelList(req, actor);
+  if (a === "guarded-read" && ["GET", "HEAD"].includes(method)) return (await import("../adapter/guarded-read")).guardedRead(req, seg.slice(1));
   // Add-on packages (tigerai/addons): only a package that is compiled in AND licensed is asked; otherwise this falls through to 404.
   if (a !== "admin") { const r = await addonRoute("routes", { req, method, actor, seg, out, body: () => body(req) }); if (r) return r; }
   if (a === "rooms") return rooms(req, method, actor, who.name, seg.slice(1));
@@ -414,7 +434,7 @@ async function admin(req: Request, method: string, actor: Actor, seg: (string | 
     if (b === "deleted" && method === "GET") return out({ rooms: listDeletedRooms(actor) });
     if (b && c === "restore" && method === "POST") { restoreRoom(actor, b); return out({ ok: true }); }
     // The only way channel data ever goes away: by hand, archived channels only, two confirmations (see rooms/service.ts purgeRoom).
-    if (b && c === "purge" && method === "POST") { purgeRoom(actor, b, await body(req)); return out({ ok: true }); }
+    if (b && c === "purge" && method === "POST") return out({ ok: true, ...await purgeRoom(actor, b, await body(req)) });
   }
   if (a === "connectors") { const r = await connectorAdminRoutes(method, actor, b, c, () => body(req)); if (r) return r; }
   if (a === "n8n") {
@@ -486,7 +506,7 @@ async function rooms(req: Request, method: string, actor: Actor, name: string, s
     const message = postMessage(actor, id, str(i.text));
     // @AI: queued, answered later as a room message marked as AI.
     // @AI = the plain model; @<role> = an AI role this person may call.
-    const { agentIds, rest } = parseAssistantMentions(message.text, agentsFor(actor));
+    const { agentIds, rest } = parseAssistantMentions(message.text, agentsFor(actor, { room: true }));
     // 1.1.0-ce follows the old Portal: "@AI" is plain Q&A, "@<role>" calls that role, "@person" only tags. A natural-language sentence
     // such as 「@AI 用監督看最近三天」 is NOT turned into a 訊息分析 run any more (a weak model's chat must never start a model job
     // that writes to people's bells); 訊息分析 starts from the channel's menu (wizards/rooms/:room/adhoc). See DECISIONS "@AI".

@@ -7,8 +7,9 @@ import { useTheme, type ThemePreference } from "@/hooks/useTheme";
 import { Audit, Groups, N8n, Users } from "../pages/TgApp";
 import { OrgPage } from "./OrgPanel";
 import DirectoryTree from "./DirectoryTree";
-import { setLang, tr, currentLang, fmtDateTime, localizeError } from "../pages/i18n";
-import { ConfirmDialog, Modal, Select, Switch, api } from "./kit";
+import type { RoomPurgeStatus } from "../rooms/service";
+import { setLang, tr, currentLang, fmtDateTime } from "../pages/i18n";
+import { ConfirmDialog, Modal, Select, api } from "./kit";
 import { AddonPage } from "./AddonPage";
 import { Connectors } from "./Connectors";
 import Forms from "./Forms";
@@ -156,9 +157,23 @@ function Account() {
 
 // ---------------------------------------------------------------- 已刪除頻道 (admin)
 
+function roomPurgeStatusText(result: RoomPurgeStatus): string {
+  const english = currentLang() === "en";
+  const parts = [
+    [english ? "SQLite records" : "SQLite 資料列", result.logicalPurge],
+    [english ? "SQLite media" : "SQLite 媒體", result.mediaPurge],
+    [english ? "Session files" : "會話檔案", result.sessionPurge],
+  ];
+  return parts.map(([label, status]) => {
+    const complete = status === "complete";
+    return `${label} ${english ? (complete ? "complete" : "incomplete") : (complete ? "已清除" : "待重試")}`;
+  }).join(" · ");
+}
+
 function DeletedRooms() {
-  const [rows, setRows] = useState<{ id: string; name: string; deletedAt: number; deletedByName: string; messages: number }[]>([]);
+  const [rows, setRows] = useState<{ id: string; name: string; deletedAt: number; deletedByName: string; messages: number; purging: number }[]>([]);
   const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
   const [purge, setPurge] = useState<{ id: string; name: string; messages: number; step: 1 | 2 } | null>(null);
   const [typed, setTyped] = useState("");
   const load = useCallback(async () => { const r = await api<{ rooms: typeof rows }>("admin/rooms/deleted"); if (r.ok) setRows(r.data.rooms); else setError(r.data.error ?? tr("loadFail")); }, []);
@@ -166,12 +181,13 @@ function DeletedRooms() {
   return (<>
     <p className="tgx-muted" style={{ marginTop: 0 }}>{tr("archivedKeep")}</p>
     {error && <div className="tgx-err" role="alert">{error}</div>}
+    {status && <p role="status">{status}</p>}
     {rows.length === 0 && <div className="tgx-muted">{tr("delNone")}</div>}
     {rows.map((r) => (
       <div className="tgx-card" key={r.id} style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
         <span><strong># {r.name}</strong><br /><span className="tgx-muted" style={{ fontSize: 12 }}>{tr("deletedBy")}: {r.deletedByName} · {fmtDateTime(r.deletedAt)} · {tr("daysLeft")}</span></span>
         <span style={{ display: "flex", gap: 8 }}>
-          <button className="tgx-btn" onClick={async () => { const x = await api(`admin/rooms/${r.id}/restore`, "POST", {}); setError(x.ok ? "" : x.data.error ?? tr("error")); void load(); }}>{tr("restore")}</button>
+          <button className="tgx-btn" disabled={!!r.purging} onClick={async () => { const x = await api(`admin/rooms/${r.id}/restore`, "POST", {}); setError(x.ok ? "" : x.data.error ?? tr("error")); void load(); }}>{tr("restore")}</button>
           <button className="tgx-btn" data-purge={r.name} onClick={() => { setTyped(""); setPurge({ id: r.id, name: r.name, messages: r.messages, step: 1 }); }}>{tr("purgeBtn")}</button>
         </span>
       </div>))}
@@ -182,7 +198,7 @@ function DeletedRooms() {
         <input className="tg-input" aria-label={tr("purgeTyped")} placeholder={tr("purgeTyped")} value={typed} onChange={(e) => setTyped(e.target.value)} style={{ width: "100%" }} />
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
           <button className="tgx-btn" onClick={() => setPurge(null)}>{tr("cancel")}</button>
-          <button className="tgx-btn primary" disabled={typed !== purge.name} onClick={async () => { const x = await api(`admin/rooms/${purge.id}/purge`, "POST", { confirm: true, typedName: typed }); setError(x.ok ? "" : x.data.error ?? tr("error")); setPurge(null); void load(); }}>{tr("purgeBtn")}</button>
+          <button className="tgx-btn primary" disabled={typed !== purge.name} onClick={async () => { const x = await api<RoomPurgeStatus>(`admin/rooms/${purge.id}/purge`, "POST", { confirm: true, typedName: typed }); setError(x.ok ? "" : x.data.error ?? tr("error")); setStatus(x.ok ? roomPurgeStatusText(x.data) : ""); setPurge(null); void load(); }}>{tr("purgeBtn")}</button>
         </div>
       </Modal>)}
   </>);

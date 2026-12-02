@@ -1,5 +1,22 @@
 # Design decisions, trade-offs and known gaps
 
+## 頻道清除如何保留拒絕依據
+
+清除須先持久化整組撤權標記及檔案清單，因為停止 wrapper、刪檔和 SQLite 媒體清除跨越不同的儲存邊界。重試只處理可重新驗證身分的既有清單項目，避免路徑重用時誤刪新檔。完成後以帶金鑰的會話摘要維持舊連結的拒絕契約，讓明文會話 ID 與頻道的對照可以移除。金鑰因此屬於資料庫的還原依賴。
+
+
+## 為何軍師用記憶體會話＋H31
+
+專用記憶體會話容納原話、工具回傳和模型轉述，避免一般 JSONL 的分支、壓縮與回放留下衍生內容。H31 在既有 wrapper 查找點接入獨立 registry，沿用 context、狀態和 lease 契約。使用一般 registry 會把軍師帶進全站除錯及會話管理。全部透過 H02 轉送會重做上游的讀取契約。在持久化前遮蔽則必須辨識模型轉述、思考和壓縮摘要中的衍生資料。採記憶體方案後，程序或 wrapper 的生命週期決定軍師歷史的保留時間。
+
+## 為何夜間抽取預設關
+
+管理員須先確認模型目的地、用量和送出的群組與房間，再開啟抽取或事實卡。曾考慮啟用 Brain 時同時啟動兩項工作，這會在管理員確認目的地與範圍前開始使用模型。曾考慮自動全量回補，首次執行的成本難界定，也會把較早的頻道內容納入傳送。每項工作與回補各自有開關，並以游標與每日上限分批處理。
+
+## 為何作答只用原話
+
+個別主張可回到當下可讀的房間與訊息，依同段文字核對數字、單位和欄位。考慮過把已確認條目、事實卡或模型整理摘要直接當證據，這些文字可能缺少原句限定條件，或因整理與撤權而與原話失去一致性。它們用於授權後的檢索輔助，證據不足或核驗失敗時退回授權原話摘錄。
+
 ## Why a buffer layer (`tigerai/adapter`)
 Upstream moves fast and its hot files (`lib/rpc-manager.ts`, `proxy.ts`) are exactly where multi-user has to attach.
 Every call site is one or two lines, always `import * as tgAdapter from "@/tigerai/adapter"`, tagged `TG-HOOK:Hxx`
@@ -7,10 +24,12 @@ and listed in `adapter/hooks.json`. When `TIGERAI_ENABLED` is not `1` every func
 every internal failure fails closed (503, 403, empty list, read-only tools), never "everyone sees everything".
 A browser bundle must not import the adapter (it pulls in `node:sqlite`): the sidebar uses `adapter/client`.
 
-## Hooks (12 ids)
+## Hooks
 H01 start-up init, H02 proxy gate, H03 session list, H04 search, H05 ids (stats, ui-state, running), H06 new conversation
 (cwd check and owner registration), H07 fork, H08 tools and extensions at session start, H09 file reads, H10 cwd validate/browse,
-H11 sidebar nav, H12 the two new route files. `node tigerai/tools/check-hooks.mjs` verifies them.
+H11 sidebar nav, and H12 TigerAI route entry points. H30 checks whether a session may quote another session.
+H31 looks up Brain sessions in their dedicated RPC registry. See `adapter/hooks.json` for the full registry.
+Run `node tigerai/adapter/check-hooks.mjs` to verify it.
 
 ## Decisions and why not the other way
 | Decision | Why not the alternative |
@@ -60,10 +79,10 @@ H11 sidebar nav, H12 the two new route files. `node tigerai/tools/check-hooks.mj
 12. Licence, DCO/CLA and trademark texts are drafts pending legal review.
 
 ## Syncing with upstream
-1. `git fetch upstream`; branch `sync/upstream-YYYYMMDD`; merge. Conflicts can only be in files listed in `hooks.json`.
-2. `node tigerai/tools/check-hooks.mjs` must be green (it also lists session creators and routes that need a decision).
-3. `tsc --noEmit`, `npm run lint`, `npm test`, then the contract tests.
-4. Review by hand: `proxy.ts`, `lib/rpc-manager.ts`, `lib/file-access.ts`, `lib/path-security.ts`.
+1. Merge the upstream tag on a dedicated sync branch and keep both parents. Resolve each conflict against the CE policy and the upstream behavior. Record each decision, including conflicts in shared release files.
+2. Run `node tigerai/adapter/check-hooks.mjs`. Review and record changes to markers, RPC session starts and upstream route paths.
+3. Review `proxy.ts`, `lib/rpc-manager.ts`, `lib/file-access.ts` and `lib/path-security.ts` by hand. New upstream routes default to admin access. Check each new action on an existing route as well.
+4. Run `tsc --noEmit`, `npm run lint`, `npm test` and the contract tests in the verification environment.
 
 ## gen1 UI batch, backend (assignments / room moderation / model settings)
 - **Assignments have their own table.** The approval `work_orders` table is pending/approved/rejected with a "decided is final" and a "approver is not applicant" trigger; a task handed to a colleague (open/accepted/done/returned, the assignee acts) shares neither. Forcing it in would have meant weakening those triggers. Cost: two lists; `GET /assignments/count` adds both for 待我處理.
@@ -512,3 +531,20 @@ Q2(Founder):「直接請學生提供相關資料,由 AI Agent 填入,不要叫 n
 9. **顯示名稱可以有空格。** 註冊、設定、管理員建立早就可以;**真正擋空格的是組織匯入**(`org/import.ts` 的 `/[\s@]/`)。「王董 David」從 Excel 匯入會被整列拒絕,現在改成連續空白縮成一個,仍擋 `@`(那是提及標記)、控制字元、空白和保留字「AI」。AI 角色名稱不在此列(它被當 `@名稱` 用,仍不可有空格)。
 10. **表單欄位 `ask: true`。** 「建議填、不是必填」的欄位(報價有效期限)留空時,`fill_form` 回 `status: "ask"` 且什麼都不輸出;AI 必須問,使用者說不填才把代號放進 `leave_blank`。**想過直接把它設成必填:** 會逼使用者填一個他不想填的東西,也擋掉合理的留白。**缺口:** `leave_blank` 靠 AI 誠實(它可以不問就把所有鍵塞進去);提示規則寫得很直,但弱模型仍可能略過,所以伺服器端只放行「列在 leave_blank 的鍵」,且稽核記 `ask` 次數。
 11. **對照模型(第二個語音轉文字)與摘要自我檢查。** 管理員選填第二組位址/模型/金鑰(金鑰獨立,跟著自己的位址,和主金鑰一樣的 H1 規則)。同一個檔案同時送兩邊,所以多等的時間約為兩者較慢的那個;主逐字稿**永遠是紀錄**,對照只決定哪些行標「待確認」(對齊後編輯距離 ≥2 且 ≥6%,或兩邊數字不同),公司術語(對照模型寫對了、主模型沒寫對;或 3 字以上差一字)也標。第二個模型壞掉不會讓會議失敗,只留一行說明。摘要的「自我檢查」是**程式檢查**不是再問一次模型:每項都有出處行、沒負責人/期限的待辦數、建立在待確認行上的項目、引用了出處行沒有的數字。**想過讓模型自評:** 弱的本地模型自評不可靠,而且多一次模型呼叫。**缺口:** 2 字術語(治具/製具)沒有第二個模型就判斷不出來;「三十天 vs 30」這類中文數字與阿拉伯數字不比對(避免誤報);對齊用視窗搜尋,兩份逐字稿順序差很多時會誤判;**實際兩個真 ASR 的時間差沒量到**(測試用固定延遲的假服務),上線後要看稽核裡的 `compareMs` / `wallMs`。
+
+## 1.1.3-ce 頻道共用記憶與停用(fix/room-scope-offboarding,2026-11-19;唯讀審查發現,Founder 核准)
+
+### 洞 1:共用對話記憶外洩(高)
+- **問題。** 1.1.2 以前頻道的工具與 n8n 權限綁「正在說話的人」(`rooms/speaker.ts`)。但頻道只有一個共用的對話(每個 AI 角色一個),工具結果會進到共用的上下文;高權限成員問完,低權限成員再問,模型不必呼叫工具就能複述。綁說話者只擋住「呼叫」,擋不住「已經在記憶裡的內容」。
+- **想錯的路(合理但錯)。** 「每次呼叫都檢查說話者就夠了」:檢查本身是對的,錯在以為資料只經過工具這一道門。另一個想法是「換說話者就清空對話」:每次換人就失憶,頻道 AI 就沒有意義,所以不採用,只在「範圍變窄」時重開。
+- **決定。** (a) 頻道內所有範圍查詢(`webhooksFor`、`mcpServersFor`、`mayUseWeb`)取目前成員的交集(`rooms/audience.ts`;成員 = 頻道成員表中的啟用帳號,加上說話者)。n8n 與連線的範圍本來就是「依群組的清單」,所以交集只是依代號(webhook 名稱、連線 id)相交,不需要動 n8n。連線上的工具白名單是每個連線一份,與人無關,不必另外相交。說話者仍是稽核的行為人。(b) 共用對話記錄開始時的範圍;之後範圍比記錄窄、算不出來、或沒有記錄,就退役並開新對話。退役 = 對話檔保留,`session_owner.kind='room-retired'`,`canAccessSession` 對非管理員一律否,因為舊檔裡可能有新成員不該看的內容。
+- **為什麼用「記錄的範圍」而不是「記錄當時的成員名單」。** 成員換人但範圍不變時沒有理由重開;範圍是「內容可能含了什麼」的真正替身。變寬時不重開,但把記錄更新成較寬的範圍,否則之後變回原本的窄範圍時會漏判。
+- **(c) 最近 8 則訊息。** 檢查結果:`readMessages` 對每位現任成員(含主管檢視)回傳整段頻道歷史,沒有加入時間限制,所以已退出成員的話現任成員本來就看得到,**不排除**。提示內的訊息不會比成員在畫面上看到的多。
+- **做了就會出事的點。** 現有測試把說話者綁在沒有成員資料的頻道上;所以「成員」永遠包含說話者本人,沒有成員資料的頻道退化成說話者自己的範圍(行為不變)。
+- **缺口(未解)。** ①檔案範圍:房間的對話只讀頻道自己的資料夾,對所有成員相同,沒有個人差異,所以沒有納入交集。②重開本身只在「有人 @AI」時發生,但**開啟舊對話檔**在範圍變窄的當下就被擋(`canAccessSession` 比對記錄的範圍與目前範圍,成員打不開、管理員可以)。這是唯讀審查沒提到、我們自己補的一道:否則新加入的低權限成員可以直接開啟舊檔讀到內容。沒有記錄的共用對話(1.1.3 以前建立,kind 為 room-ai / room-role)**已處理**:內容未知,升級後對非管理員一律關閉,下一次 @AI 重開並建立記錄(使用者自己綁定的對話不受影響)。③非成員的主管(head-viewer)與管理員能看到頻道 AI 的回答,但不在交集裡。④n8n 寫入工具的「自己建立的流程」規則(`n8nmcp/ownership.ts`)仍以說話者為準。⑤交集用的是群組成員關係;若日後權限改成「依個人」,`scopedList` 的 key 比對要跟著檢查。
+
+### 洞 2:停用不會停下進行中與排隊中的工作(中)
+- **決定。** `updateUser` 在停用的那個分支呼叫已註冊的處理函式(`onUserDisabled`,`accounts/service.ts`);`rooms/ai.ts` 註冊 `stopWorkFor`。用註冊而不是 import,是因為 accounts 在依賴圖最底層。永久刪除(`accounts/purge.ts`)要求先停用,所以也走到這裡。
+- **為什麼 runJob 還要自己再檢查。** 註冊靠行程內的載入順序;安全不能靠它。所以請求輪到時與回答貼出前,都會重新檢查「請求人仍啟用、仍是頻道成員」(`jobDropReason`),這才是保證,停用時的取消只是更早、更乾淨。
+- **擁有者。** 房間的 AI 對話歸頻道擁有者名下;擁有者被停用後,@AI 不呼叫模型並貼一則暫停訊息,直到管理員用既有的「離職與交接」(`org/handover.ts`)轉走頻道。沒有另做「轉移」功能。
+- **缺口(未解)。** 停用只關閉記憶體中的對話與中止進行中的提示;已經送到模型服務的請求由模型端結束。子代理(subagent)的後台執行未逐一追蹤。

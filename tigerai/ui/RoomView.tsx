@@ -7,13 +7,14 @@ import { ChatInput, type ChatInputHandle } from "@/components/ChatInput";
 import HashPrompts from "./HashPrompts";
 import { MessageView } from "@/components/MessageView";
 import type { AgentMessage } from "@/lib/types";
-import { fmtClock, tr } from "../pages/i18n";
+import { currentLang, fmtClock, tr } from "../pages/i18n";
 import { DisabledComposer } from "./ComposerState";
 import { ConfirmDialog, Dialog, Icon, Select, TG_CSS, anchorOf, api, useConfirm, useOutsideClose } from "./kit";
 import { useMe } from "./me";
 import { adoptAnchor, clearFocusSeq, clearRoomOnly, closeRoom, markRoomRead, openRoom, refreshRooms, useUi } from "./store";
 import { AnalysisDialog, WizardCard, WizardSettings, type WItem, type WRun } from "./Wizards";
 import { mt } from "../wizards/meeting/ui/texts";
+import { SuggestionCards } from "./brain/SuggestionCards";
 import MeetingModal from "../wizards/meeting/ui/MeetingModal";
 
 type Msg = { seq: number; author_id: string; author: string; text: string; ts: number; kind?: string };
@@ -68,7 +69,7 @@ function Room({ id }: { id: string }) {
   const [error, setError] = useState("");
   const [bots, setBots] = useState<Member[]>([{ id: "ai", name: "AI" }]);
   const [menu, setMenu] = useState(false);
-  const [dlg, setDlg] = useState<null | "members" | "warn" | "close" | "delete" | "wizards" | "analysis" | "meeting" | "unit">(null);
+  const [dlg, setDlg] = useState<null | "members" | "warn" | "close" | "delete" | "wizards" | "analysis" | "meeting" | "unit" | "suggestions">(null);
   const focusSeq = useUi().focusSeq;
   const last = useRef(0);
   const busy = useRef(false);
@@ -131,6 +132,7 @@ function Room({ id }: { id: string }) {
   if (denied) return <div style={{ padding: 24 }}>{tr("noAccess")}</div>;
   if (!info) return <div style={{ padding: 24 }} className="tgx-muted">{tr("loading")}</div>;
 
+  const canSuggest = !!me?.canUseBrain && info.isMember && !info.deleted;
   const viewing = !info.isMember && (me?.role === "admin" || info.myRole === "head-viewer");
   let composer: ReactNode;
   if (info.deleted) composer = <DisabledComposer reason={tr("roomDeleted")} />;
@@ -142,6 +144,7 @@ function Room({ id }: { id: string }) {
     { id: "members", label: tr("roomMembers"), show: true, run: () => setDlg("members") },
     { id: "wizards", label: tr("wizSettings"), show: info.can.wizards === true && !info.closed, run: () => setDlg("wizards") },
     { id: "analysis", label: tr("wizAnalysisTitle"), show: !info.closed && !info.deleted && (info.isMember || info.can.wizards === true), run: () => setDlg("analysis") },
+    { id: "suggestions", label: currentLang() === "en" ? "Private brain suggestions" : "私人大腦建議", show: canSuggest, run: () => setDlg("suggestions") },
     { id: "meeting", label: mt("roomMenu"), show: info.isMember && !info.closed && !info.deleted, run: () => setDlg("meeting") },
     { id: "unit", label: tr("roomUnit"), show: info.can.manageMembers, run: () => setDlg("unit") },
     { id: "warn", label: tr("warn"), show: info.can.warn, run: () => setDlg("warn") },
@@ -211,6 +214,7 @@ function Room({ id }: { id: string }) {
       {dlg === "members" && <MembersDialog info={info} onClose={() => setDlg(null)} onChanged={() => { last.current = 0; setMsgs([]); void poll(); }} />}
       {dlg === "wizards" && <WizardSettings roomId={id} roomName={info.room.name} onClose={() => setDlg(null)} />}
       {dlg === "analysis" && <AnalysisDialog roomId={id} manager={info.can.wizards === true} onClose={() => setDlg(null)} onStarted={() => { kick.current = true; void poll(); }} />}
+      {dlg === "suggestions" && me && canSuggest && <SuggestionCards key={me.id} roomId={id} english={currentLang() === "en"} onClose={() => setDlg(null)} />}
       {dlg === "meeting" && <MeetingModal roomId={id} onClose={() => setDlg(null)} />}
       {dlg === "unit" && <RoomUnitDialog roomId={id} unitId={info.room.unit_id ?? ""} isDefault={info.room.is_unit_default === 1} isAdmin={me?.role === "admin"} onClose={() => setDlg(null)} onSaved={() => { setDlg(null); void poll(); }} />}
       {dlg === "warn" && <WarnDialog onClose={() => setDlg(null)} onSend={async (text) => { if (await act("/warn", "POST", { text })) setDlg(null); }} />}

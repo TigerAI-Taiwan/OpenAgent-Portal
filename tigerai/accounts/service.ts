@@ -125,6 +125,22 @@ export function resetPassword(actorId: string, userId: string): string {
   return password;
 }
 
+/**
+ * Things that must stop the moment a person is switched off (their live AI sessions, their queued channel requests).
+ * Modules register here instead of being imported, so accounts/ stays at the bottom of the import graph.
+ */
+const DISABLE_HOOKS = Symbol.for("tigerai:user-disabled-hooks");
+export function onUserDisabled(fn: (userId: string, actorId: string) => void): void {
+  const g = globalThis as unknown as Record<symbol, ((userId: string, actorId: string) => void)[] | undefined>;
+  (g[DISABLE_HOOKS] ??= []).push(fn);
+}
+function runDisableHooks(userId: string, actorId: string): void {
+  const g = globalThis as unknown as Record<symbol, ((userId: string, actorId: string) => void)[] | undefined>;
+  for (const fn of g[DISABLE_HOOKS] ?? []) {
+    try { fn(userId, actorId); } catch (error) { console.error("[tigerai] disable hook failed:", error instanceof Error ? error.message : error); }
+  }
+}
+
 export function updateUser(actorId: string, userId: string, patch: { status?: string; role?: string; name?: string }): UserRow {
   const user = userById(userId);
   if (!user) throw new ServiceError("not_found", "No such user", 404);
@@ -147,6 +163,7 @@ export function updateUser(actorId: string, userId: string, patch: { status?: st
       db.prepare("UPDATE users SET left_at=? WHERE id=?").run(Date.now(), userId);
       const k = disableLeaverKeys(userId);
       if (k.connections) writeAudit("member.keys_disabled", actorId, { userId, items: k.connections });
+      runDisableHooks(userId, actorId); // 1.1.3-ce: stop what is running or queued for them, now
     } else if (user.status === "disabled" && nextStatus === "active") {
       // 回任: keys that still exist come back; the successor's read access ends (the person is back, their conversations are theirs again).
       db.prepare("UPDATE users SET left_at=NULL WHERE id=?").run(userId);

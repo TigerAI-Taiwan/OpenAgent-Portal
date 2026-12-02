@@ -3,6 +3,7 @@ import { resolveSessionPath } from "@/lib/session-reader";
 import { startRpcSession, getRpcSession, setRpcSessionTools } from "@/lib/rpc-manager";
 import { cwdMissingBody, missingCwdFromBody } from "@/lib/missing-cwd";
 import { EXTENSION_REPORTED_CODE } from "@/lib/agent-client";
+import { errorMessage } from "@/lib/errors";
 import * as tgAdapter from "@/tigerai/adapter";
 
 // POST /api/agent/[id] - Send a command to an existing session
@@ -17,7 +18,7 @@ export async function POST(
   try {
     const body = await req.json() as { type: string; [key: string]: unknown };
     commandType = typeof body.type === "string" ? body.type : undefined;
-    const tgRoom = tgAdapter.roomSessionGuard(id, body.type); // TG-HOOK:H13
+    const tgRoom = await tgAdapter.guardSessionCommand(req, id, body); // TG-HOOK:H13
     if (tgRoom) return tgRoom;
     const requestedToolNames = body.toolNames;
     if (
@@ -69,7 +70,7 @@ export async function POST(
     const missingCwd = missingCwdFromBody(error);
     const status = (error as { status?: number })?.status;
     return NextResponse.json({
-      error: error instanceof Error ? error.message : String(error),
+      error: errorMessage(error),
       ...(missingCwd ? cwdMissingBody(missingCwd) : {}),
       ...((error as { code?: unknown } | null)?.code === EXTENSION_REPORTED_CODE ? { code: EXTENSION_REPORTED_CODE } : {}),
       ...(commandType === "prompt" && !promptAccepted
